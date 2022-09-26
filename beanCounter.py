@@ -4,6 +4,15 @@
 
 # This will blossom into a beautiful, useful app.  Just you wait.
 
+# ----------------
+# Production Notes
+# ----------------
+# Duration times are stored as ms
+# Timestamps are UNIX standard, but with 3 extra integers at the end??
+# -- This seems to be ms, which is unnecessarily precise tbh
+#
+# End Notes
+
 import os
 # import sys
 import json
@@ -36,6 +45,28 @@ def collect_jobs(tgt_dir):
 
     return jobs
 
+class Bean:
+    """
+    Stores Pulze job information
+    Initializes with minimal info, and optionally loads more detail later
+    """
+
+    def __init__(self, job):
+        """
+        :type job: Path
+        :param job: Path to a Pulze Job JSON file
+        """
+
+        # ---------------------------------------------------
+        #                    Properties
+        # ---------------------------------------------------
+        self._job_path = job
+        self._job_info = {"name": "",
+                          "proj": "",
+                          "submitted": ""}
+
+
+
 def main():
     # This should point to the root Pulze server directory
     pulze_dir = Path(r"D:\Josh\Documents\_BDF\Dev\python\beanCounter\testDir")
@@ -44,13 +75,13 @@ def main():
     print('Checking for jobs in "%s"...' % archive_dir)
     jobs = collect_jobs(archive_dir)
 
+    jobs_data = []
     for job in jobs:
-        print("Found: %s" % job.name)
+        with open(job, "r") as file:
+            jobs_data.append(json.load(file))
+            print("Loaded: %s" % job.name)
 
-    job_json = None
-    with open(jobs[0], "r") as file:
-        job_json = json.load(file)
+    return jobs_data
 
-    return job_json
 
 main()
