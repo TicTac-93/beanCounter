@@ -1,4 +1,3 @@
-
 # Bean Counter
 # A way to generate reports from Pulze Render Manager jobs, including CPU hours, avg frame times, etc.
 
@@ -10,16 +9,24 @@
 # Duration times are stored as ms
 # Timestamps are UNIX standard, but with 3 extra integers at the end??
 # -- This seems to be ms, which is unnecessarily precise tbh
+# I've profiled the Beans' memory footprint to be only 10MB/1000 JSON files, pretty good.
 #
 # End Notes
 
+# PySide2
+import PySide2.QtWidgets as QtW
+from PySide2.QtCore import Qt, QObject, Slot, Signal
+
+# Misc
 import os
-# import sys
 import json
 # import threading
 from pathlib import Path
-# from zipfile import ZipFile
+from sys import argv, exit
 # from datetime import datetime
+# from memory_profiler import profile
+
+version = "DEV"
 
 def collect_jobs(tgt_dir):
     """
@@ -34,7 +41,7 @@ def collect_jobs(tgt_dir):
         for entry in entries:
 
             entry = Path(entry)
-            print('Checking "%s"...' % entry.name)
+            # print('Checking "%s"...' % entry.name)
 
             # Recurse into subdirectories
             if entry.is_dir():
@@ -44,6 +51,79 @@ def collect_jobs(tgt_dir):
                 jobs.append(entry)
 
     return jobs
+
+
+class BeanCounterUI(QtW.QMainWindow):
+
+    def __init__(self, beancounter, app, parent=None):
+        super().__init__(parent)
+
+        self._beancounter = beancounter
+        self._app = app
+
+        # ---------------------------------------------------
+        #                 Widget Construction
+        # ---------------------------------------------------
+
+        main_widget = QtW.QWidget()
+        self.setCentralWidget(main_widget)
+        self._status_bar = self.statusBar()
+
+        self._btn_count = QtW.QPushButton("Count Beans")
+
+        # ---------------------------------------------------
+        #                   Widget Layout
+        # ---------------------------------------------------
+
+        layout = QtW.QVBoxLayout(main_widget)
+        layout.addStretch()
+        layout.addWidget(self._status_bar)
+        layout.addWidget(self._btn_count)
+
+        # ---------------------------------------------------
+        #                   Widget Styling
+        # ---------------------------------------------------
+
+        # Window Setup
+        self.setContentsMargins(10, 10, 10, 10)
+        self.layout().setSpacing(5)
+        self.setWindowTitle("Bean Counter - v%s" % version)
+
+        # ---------------------------------------------------
+        #                 Widget Connections
+        # ---------------------------------------------------
+
+        # ---------------------------------------------------
+        #                     End of Init
+
+    # ---------------------------------------------------
+    #                  Methods / Slots
+    # ---------------------------------------------------
+
+    # ---------------------------------------------------
+    #                Properties / Slots
+    # ---------------------------------------------------
+
+
+class BeanCounter(QObject):
+
+    def __init__(self, app):
+        super().__init__()
+
+        self._app = app
+        self._beancounter_ui = BeanCounterUI(self, app)
+
+        self._beancounter_ui.show()
+        # ---------------------------------------------------
+        #                     End of Init
+
+    # ---------------------------------------------------
+    #                   Methods / Slots
+    # ---------------------------------------------------
+
+    # ---------------------------------------------------
+    #                     Properties
+    # ---------------------------------------------------
 
 
 class Bean:
@@ -159,7 +239,6 @@ class Bean:
             # Pulze stores times in ms, so we'll drop the last 3 digits
             # If there are only 3 digits... well, round up to 1
             frametime_raw = data["statistic"]["calc_job_work_time"]
-            print(frametime_raw)
             if len(str(frametime_raw)) > 3:
                 frametime = int(str(frametime_raw)[:-3])
             else:
@@ -185,7 +264,6 @@ class Bean:
             # Pulze stores times in ms, so we'll drop the last 3 digits
             # If there are only 3 digits... well, round up to 1
             frametime_raw = data["statistic"]["calc_job_work_time"]
-            print(frametime_raw)
             if len(str(frametime_raw)) > 3:
                 frametime = int(str(frametime_raw)[:-3])
             else:
@@ -196,13 +274,14 @@ class Bean:
     frame_time = property(_get_frame_time, _set_frame_time)
 
 
-def main():
+def tmp_main():
     # This should point to the root Pulze server directory
     pulze_dir = Path(r"D:\Josh\Documents\_BDF\Dev\python\beanCounter\testDir")
     archive_dir = pulze_dir / r"PulzeRepository\jobs\archive"
 
     print('Checking for jobs in "%s"...' % archive_dir)
     jobs = collect_jobs(archive_dir)
+    print("Found %d jobs" % len(jobs))
 
     jobs_data = {}
     for job in jobs:
@@ -210,3 +289,17 @@ def main():
         jobs_data[job.job_id] = job
 
     return jobs_data
+
+
+def main():
+    # Create the Qt Application
+    app = QtW.QApplication(argv)
+
+    # Create and show the UI
+    beancounter = BeanCounter(app)
+
+    # Run the main Qt Loop
+    exit(app.exec_())
+
+
+main()
