@@ -55,6 +55,8 @@ def collect_jobs(tgt_dir):
 
 class BeanCounterUI(QtW.QMainWindow):
 
+    scan_dir = Signal(Path)
+
     def __init__(self, beancounter, app, parent=None):
         super().__init__(parent)
 
@@ -69,6 +71,15 @@ class BeanCounterUI(QtW.QMainWindow):
         self.setCentralWidget(main_widget)
         self._status_bar = self.statusBar()
 
+        self._btn_browse = QtW.QPushButton("Browse...")
+        self._le_directory = QtW.QLineEdit(r"Path\To\PulzeRepository")
+        self._le_directory.setObjectName("scanPath")
+
+        self._lbl_projects = QtW.QLabel("Projects:")
+        self._lbl_projects.setObjectName("projectLabel")
+        self._btn_scan = QtW.QPushButton("Scan Directory")
+        self._btn_scan.setObjectName("scanBtn")
+
         self._btn_count = QtW.QPushButton("Count Beans")
 
         # ---------------------------------------------------
@@ -76,22 +87,74 @@ class BeanCounterUI(QtW.QMainWindow):
         # ---------------------------------------------------
 
         layout = QtW.QVBoxLayout(main_widget)
+        layout.setObjectName("mainLayout")
+
+        path_layout = QtW.QHBoxLayout()
+        path_layout.addWidget(self._btn_browse)
+        path_layout.addWidget(self._le_directory)
+        layout.addLayout(path_layout)
+
+        proj_layout = QtW.QVBoxLayout()
+        proj_layout.setObjectName("projLayout")
+        self._proj_layout = proj_layout
+        proj_layout.addWidget(self._btn_scan)
+        layout.addWidget(self._lbl_projects)
+        layout.addLayout(proj_layout)
         layout.addStretch()
+
         layout.addWidget(self._status_bar)
-        layout.addWidget(self._btn_count)
+
+        run_layout = QtW.QHBoxLayout()
+        run_layout.addStretch()
+        run_layout.addWidget(self._btn_count)
+        run_layout.addStretch()
+        layout.addLayout(run_layout)
 
         # ---------------------------------------------------
         #                   Widget Styling
         # ---------------------------------------------------
 
         # Window Setup
-        self.setContentsMargins(10, 10, 10, 10)
-        self.layout().setSpacing(5)
         self.setWindowTitle("Bean Counter - v%s" % version)
+
+        self._btn_count.setDisabled(True)
+
+        # Main Style Sheet
+        style = """
+        
+        QLayout {
+            margin: 0px;
+            spacing: 5px;
+        }
+        
+        #mainLayout {
+            margin: 10px;
+        }
+        
+        #scanPath {
+            min-width: 150px;
+        }
+        
+        #projLayout {
+        }
+        
+        #projectLabel {
+            font: 14px;
+        }
+        
+        #scanBtn {
+        }
+        
+        """
+
+        self.setStyleSheet(style)
+        self.resize(0, 0)
 
         # ---------------------------------------------------
         #                 Widget Connections
         # ---------------------------------------------------
+
+        self._btn_scan.pressed.connect(self.scan_dir_handler)
 
         # ---------------------------------------------------
         #                     End of Init
@@ -99,6 +162,15 @@ class BeanCounterUI(QtW.QMainWindow):
     # ---------------------------------------------------
     #                  Methods / Slots
     # ---------------------------------------------------
+
+    def scan_dir_handler(self):
+        self.scan_dir.emit(Path(r"D:\Josh\Documents\_BDF\Dev\python\beanCounter\testDir\PulzeRepository"))
+
+    @Slot(str)
+    def add_proj(self, text):
+        new_proj = QtW.QLabel(text)
+        new_proj.setProperty("Title", "project")
+        self._proj_layout.addWidget(new_proj)
 
     # ---------------------------------------------------
     #                Properties / Slots
@@ -113,6 +185,8 @@ class BeanCounter(QObject):
         self._app = app
         self._beancounter_ui = BeanCounterUI(self, app)
 
+        self._beancounter_ui.scan_dir.connect(self._scan_dir)
+
         self._beancounter_ui.show()
         # ---------------------------------------------------
         #                     End of Init
@@ -120,6 +194,35 @@ class BeanCounter(QObject):
     # ---------------------------------------------------
     #                   Methods / Slots
     # ---------------------------------------------------
+
+    def _scan_dir(self, path):
+        """
+        :type path: Path
+        :param path: Path to the PulzeRepository directory to be scanned
+        """
+        pulze_dir = path
+        archive_dir = pulze_dir / r"jobs\archive"
+
+        print('Checking for jobs in "%s"...' % archive_dir)
+        jobs = collect_jobs(archive_dir)
+        print("Found %d jobs" % len(jobs))
+
+        jobs_data = {}
+        for job in jobs:
+            job = Bean(job)
+            try:
+                jobs_data[job.proj][job.job_id] = job
+            except KeyError:
+                jobs_data[job.proj] = {}
+                jobs_data[job.proj][job.job_id] = job
+
+        for proj in jobs_data:
+            print(proj)
+            self._beancounter_ui.add_proj(proj)
+
+        print("Done")
+
+        return jobs_data
 
     # ---------------------------------------------------
     #                     Properties
