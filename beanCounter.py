@@ -13,44 +13,42 @@
 #
 # End Notes
 
+# Beans
+import bean_loggers
+
 # PySide2
 import PySide2.QtWidgets as QtW
 from PySide2.QtCore import Qt, QObject, Slot, Signal
 
 # Misc
-import os
-import json
-# import threading
-from pathlib import Path
-from sys import argv, exit
-# from datetime import datetime
 # from memory_profiler import profile
+# from datetime import datetime
+from sys import argv, exit
+from pathlib import Path
+# import threading
+import logging
+import json
+import sys
+import os
+
+# Enable high-DPI scaling
+QtW.QApplication.setAttribute(Qt.AA_EnableHighDpiScaling, True)
+QtW.QApplication.setAttribute(Qt.AA_UseHighDpiPixmaps, True)
+
+# Check if the program has been compiled by PyInstaller
+if getattr(sys, 'frozen', False) and hasattr(sys, '_MEIPASS'):
+    compiled = True
+else:
+    compiled = False
+
+# Base logger setup
+_log_root = logging.getLogger('BeanCounter')
+_log_root.setLevel(logging.DEBUG)
+_log = logging.getLogger('BeanCounter.Main')
+_log_root.addHandler(bean_loggers.NullHandler())
+_log.info('Pumpkin Logger reporting for duty')
 
 version = "DEV"
-
-def collect_jobs(tgt_dir):
-    """
-    Scans a directory and its subdirectories for Pulze Render Manager JSON files
-    :param tgt_dir:
-    :return: A List of Paths to the discovered jobs
-    """
-
-    jobs = []
-
-    with os.scandir(tgt_dir) as entries:
-        for entry in entries:
-
-            entry = Path(entry)
-            # print('Checking "%s"...' % entry.name)
-
-            # Recurse into subdirectories
-            if entry.is_dir():
-                jobs = jobs + collect_jobs(entry)
-
-            elif entry.suffix == ".json":
-                jobs.append(entry)
-
-    return jobs
 
 
 class BeanCounterUI(QtW.QMainWindow):
@@ -67,18 +65,26 @@ class BeanCounterUI(QtW.QMainWindow):
         #                 Widget Construction
         # ---------------------------------------------------
 
+        # Main Widget
         main_widget = QtW.QWidget()
         self.setCentralWidget(main_widget)
         self._status_bar = self.statusBar()
 
+        # Path Selection
         self._btn_browse = QtW.QPushButton("Browse...")
         self._le_directory = QtW.QLineEdit(r"Path\To\PulzeRepository")
         self._le_directory.setObjectName("scanPath")
 
+        # Projects
         self._lbl_projects = QtW.QLabel("Projects:")
         self._lbl_projects.setObjectName("projectLabel")
         self._btn_scan = QtW.QPushButton("Scan Directory")
         self._btn_scan.setObjectName("scanBtn")
+
+        # Project Scroll Area
+        self._proj_scroll = QtW.QScrollArea()
+        self._proj_scroll_widget = QtW.QWidget()
+        self._proj_scroll_layout = QtW.QVBoxLayout()
 
         self._btn_count = QtW.QPushButton("Count Beans")
 
@@ -86,29 +92,44 @@ class BeanCounterUI(QtW.QMainWindow):
         #                   Widget Layout
         # ---------------------------------------------------
 
+        # Main Layout
         layout = QtW.QVBoxLayout(main_widget)
         layout.setObjectName("mainLayout")
 
+        # Path Layout
         path_layout = QtW.QHBoxLayout()
         path_layout.addWidget(self._btn_browse)
         path_layout.addWidget(self._le_directory)
         layout.addLayout(path_layout)
 
+        # Projects Layout
         proj_layout = QtW.QVBoxLayout()
         proj_layout.setObjectName("projLayout")
-        self._proj_layout = proj_layout
         proj_layout.addWidget(self._btn_scan)
         layout.addWidget(self._lbl_projects)
+
+        # Projects Scroll
+        # Use second layout so we can add a stretch after our layout contents
+        proj_scroll_layout2 = QtW.QVBoxLayout()
+        self._proj_scroll_widget.setLayout(proj_scroll_layout2)
+        proj_scroll_layout2.addLayout(self._proj_scroll_layout)
+        proj_scroll_layout2.addStretch()
+        self._proj_scroll.setWidget(self._proj_scroll_widget)
+        self._proj_scroll.show()
+
+        proj_layout.addWidget(self._proj_scroll)
         layout.addLayout(proj_layout)
-        layout.addStretch()
+        # layout.addStretch()
 
-        layout.addWidget(self._status_bar)
-
+        # Run Layout
         run_layout = QtW.QHBoxLayout()
         run_layout.addStretch()
         run_layout.addWidget(self._btn_count)
         run_layout.addStretch()
         layout.addLayout(run_layout)
+
+        # Status Layout
+        layout.addWidget(self._status_bar)
 
         # ---------------------------------------------------
         #                   Widget Styling
@@ -146,8 +167,11 @@ class BeanCounterUI(QtW.QMainWindow):
         }
         
         """
-
         self.setStyleSheet(style)
+
+        self._proj_scroll.setWidgetResizable(True)
+        self._proj_scroll.setMinimumSize(200, 150)
+
         self.resize(0, 0)
 
         # ---------------------------------------------------
@@ -164,13 +188,16 @@ class BeanCounterUI(QtW.QMainWindow):
     # ---------------------------------------------------
 
     def scan_dir_handler(self):
+        self._btn_scan.setDisabled(True)
+        # self._btn_scan.hide()
+        # self._proj_scrollarea.show()
         self.scan_dir.emit(Path(r"D:\Josh\Documents\_BDF\Dev\python\beanCounter\testDir\PulzeRepository"))
 
     @Slot(str)
     def add_proj(self, text):
         new_proj = QtW.QLabel(text)
         new_proj.setProperty("Title", "project")
-        self._proj_layout.addWidget(new_proj)
+        self._proj_scroll_layout.addWidget(new_proj)
 
     # ---------------------------------------------------
     #                Properties / Slots
@@ -184,8 +211,15 @@ class BeanCounter(QObject):
 
         self._app = app
         self._beancounter_ui = BeanCounterUI(self, app)
-
         self._beancounter_ui.scan_dir.connect(self._scan_dir)
+
+        # ---------------------------------------------------
+        #                    Logger Setup
+        # ---------------------------------------------------
+
+        # Attach the console logger (DEV ONLY)
+        if not compiled:
+            _log_root.addHandler(bean_loggers.LogToConsole())
 
         self._beancounter_ui.show()
         # ---------------------------------------------------
@@ -203,9 +237,9 @@ class BeanCounter(QObject):
         pulze_dir = path
         archive_dir = pulze_dir / r"jobs\archive"
 
-        print('Checking for jobs in "%s"...' % archive_dir)
-        jobs = collect_jobs(archive_dir)
-        print("Found %d jobs" % len(jobs))
+        _log.info('Checking for jobs in "%s"...' % archive_dir)
+        jobs = self._collect_jobs(archive_dir)
+        _log.info("Found %d jobs" % len(jobs))
 
         jobs_data = {}
         for job in jobs:
@@ -216,13 +250,44 @@ class BeanCounter(QObject):
                 jobs_data[job.proj] = {}
                 jobs_data[job.proj][job.job_id] = job
 
+        projects = []
+        projects_log = "\nProjects:\n"
         for proj in jobs_data:
-            print(proj)
+            projects.append(proj)
             self._beancounter_ui.add_proj(proj)
 
-        print("Done")
+            projects_log += "  - %s\n" % proj
+
+        _log.info("Found %d Projects" % len(projects))
+        _log.debug(projects_log)
+
+        _log.info("Done")
 
         return jobs_data
+
+    def _collect_jobs(self, tgt_dir):
+        """
+        Scans a directory and its subdirectories for Pulze Render Manager JSON files
+        :param tgt_dir:
+        :return: A List of Paths to the discovered jobs
+        """
+
+        jobs = []
+
+        with os.scandir(tgt_dir) as entries:
+            for entry in entries:
+
+                entry = Path(entry)
+                # _log.info('Checking "%s"...' % entry.name)
+
+                # Recurse into subdirectories
+                if entry.is_dir():
+                    jobs = jobs + self._collect_jobs(entry)
+
+                elif entry.suffix == ".json":
+                    jobs.append(entry)
+
+        return jobs
 
     # ---------------------------------------------------
     #                     Properties
@@ -375,23 +440,6 @@ class Bean:
         self._job_info["frame time"] = frametime
 
     frame_time = property(_get_frame_time, _set_frame_time)
-
-
-def tmp_main():
-    # This should point to the root Pulze server directory
-    pulze_dir = Path(r"D:\Josh\Documents\_BDF\Dev\python\beanCounter\testDir")
-    archive_dir = pulze_dir / r"PulzeRepository\jobs\archive"
-
-    print('Checking for jobs in "%s"...' % archive_dir)
-    jobs = collect_jobs(archive_dir)
-    print("Found %d jobs" % len(jobs))
-
-    jobs_data = {}
-    for job in jobs:
-        job = Bean(job)
-        jobs_data[job.job_id] = job
-
-    return jobs_data
 
 
 def main():
