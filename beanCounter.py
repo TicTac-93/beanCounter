@@ -11,6 +11,12 @@
 # -- This seems to be ms, which is unnecessarily precise tbh
 # I've profiled the Beans' memory footprint to be only 10MB/1000 JSON files, pretty good.
 #
+# We will ultimately want to collect and cache data pertaining to:
+# -- Rough amount of GHz Hrs spent on project (to be used in cost estimates)
+# -- Ability to drill into a project's jobs, getting data on frame counts, avg frame times, est cost per job,
+# ---- date submitted / started / completed, and a breakdown of how individual nodes performed per job
+# -- Ability to add descriptive title to each project (instead of our shrt nms)
+#
 # End Notes
 
 # Beans
@@ -22,7 +28,7 @@ from PySide2.QtCore import Qt, QObject, Slot, Signal
 
 # Misc
 # from memory_profiler import profile
-# from datetime import datetime
+from datetime import datetime as dt
 from sys import argv, exit
 from pathlib import Path
 # import threading
@@ -46,12 +52,467 @@ _log_root = logging.getLogger('BeanCounter')
 _log_root.setLevel(logging.DEBUG)
 _log = logging.getLogger('BeanCounter.Main')
 _log_root.addHandler(bean_loggers.NullHandler())
-_log.info('Pumpkin Logger reporting for duty')
+_log.info('Bean Logger reporting for duty')
 
 version = "DEV"
 
 
+class BeanCounter(QObject):
+
+    def __init__(self, app):
+        super().__init__()
+
+        self._app = app
+        self._beancounter_ui = BeanCounterUI(self, app)
+        self._beancounter_ui.scan_dir.connect(self._scan_dir)
+
+        self._projects = {}
+
+        # ---------------------------------------------------
+        #                    Logger Setup
+        # ---------------------------------------------------
+
+        # Attach the console logger (DEV ONLY)
+        if not compiled:
+            _log_root.addHandler(bean_loggers.LogToConsole())
+
+        self._beancounter_ui.show()
+        # ---------------------------------------------------
+        #                     End of Init
+
+    # ---------------------------------------------------
+    #                   Methods / Slots
+    # ---------------------------------------------------
+
+    def _scan_dir(self, path):
+        """
+        :type path: Path
+        :param path: Path to the PulzeRepository directory to be scanned
+        """
+        pulze_dir = path
+        archive_dir = pulze_dir / r"jobs\archive"
+
+        _log.info('Checking for jobs in "%s"...' % archive_dir)
+        jobs = self._collect_jobs(archive_dir)
+        _log.info("Found %d jobs" % len(jobs))
+
+        for job in jobs:
+            job = Bean(job)
+            try:
+                self._projects[job.proj].add_job(job)
+            except KeyError:
+                self._projects[job.proj] = BeanProject(name=job.proj)
+                self._projects[job.proj].add_job(job)
+
+        projects_log = "\nProjects:\n"
+        for project in self._projects:
+
+            self._beancounter_ui.add_proj(self._projects[project])
+
+            projects_log += "  - %s\n" % project
+
+        _log.info("Found %d Projects" % len(self._projects.keys()))
+        _log.debug(projects_log)
+
+        _log.info("Done")
+
+    def _collect_jobs(self, tgt_dir):
+        """
+        Scans a directory and its subdirectories for Pulze Render Manager JSON files
+        :param tgt_dir:
+        :return: A List of Paths to the discovered jobs
+        """
+
+        jobs = []
+
+        with os.scandir(tgt_dir) as entries:
+            for entry in entries:
+
+                entry = Path(entry)
+                # _log.info('Checking "%s"...' % entry.name)
+
+                # Recurse into subdirectories
+                if entry.is_dir():
+                    jobs = jobs + self._collect_jobs(entry)
+
+                elif entry.suffix == ".json":
+                    jobs.append(entry)
+
+        return jobs
+
+    # ---------------------------------------------------
+    #                     Properties
+    # ---------------------------------------------------
+
+
+class Bean:
+    """
+    Stores Pulze job information that we care about
+    """
+
+    def __init__(self, job):
+        """
+        :type job: Path
+        :param job: Path to a Pulze Job JSON file
+        """
+
+        self._job_path = job
+        self._job_id = None
+        self._name = None
+        self.proj = None
+        self._submitted = None
+        self._completed = None
+        self._render_time = None
+        self._frame_time_avg = None
+
+        with open(job, "r") as file:
+            data = json.load(file)
+            self._job_id = data["id"]
+            self._name = data["name"]
+            self.proj = data["metadata"]["project"]["number"]
+            self.submitted = data["time"]["submited"]
+            self.completed = data["time"]["end"]
+            self.render_time = data
+            self.frame_time = data
+
+    # ---------------------------------------------------
+    #                    Properties
+    # ---------------------------------------------------
+    def _get_job_id(self):
+        return self._job_id
+
+    job_id = property(_get_job_id)
+
+    def _get_name(self):
+        return self._name
+
+    name = property(_get_name)
+
+    def _get_submitted(self):
+        return self._submitted
+
+    def _set_submitted(self, timestamp):
+        """
+        :type timestamp: int
+        :param timestamp: A UNIX timestamp for when the job was submitted
+        """
+        # If we have ms in the timestamp, toss 'em
+        if len(str(timestamp)) > 10:
+            timestamp = int(str(timestamp)[:10])
+        self._submitted = timestamp
+
+    submitted = property(_get_submitted, _set_submitted)
+
+    def _get_completed(self):
+        return self._completed
+
+    def _set_completed(self, timestamp):
+        """
+        :type timestamp: int
+        :param timestamp: A UNIX timestamp for when the job completed
+        """
+        # If we have ms in the timestamp, toss 'em
+        if len(str(timestamp)) > 10:
+            timestamp = int(str(timestamp)[:10])
+        self._completed = timestamp
+
+    completed = property(_get_completed, _set_completed)
+
+    def _get_render_time(self):
+        return self._render_time
+
+    def _set_render_time(self, data):
+        """
+        :type data: int, dict
+        :param data: The render time in seconds or the job's JSON data
+        """
+        if isinstance(data, int):
+            rendertime = data
+        elif isinstance(data, dict):
+            # Pulze stores times in ms, so we'll drop the last 3 digits
+            # If there are only 3 digits... well, round up to 1
+            frametime_raw = data["statistic"]["calc_job_work_time"]
+            if len(str(frametime_raw)) > 3:
+                frametime = int(str(frametime_raw)[:-3])
+            else:
+                frametime = 1
+            frames = data["statistic"]["t_completed"]
+
+            rendertime = frametime * frames
+
+        self._render_time = rendertime
+
+    render_time = property(_get_render_time, _set_render_time)
+
+    def _get_frame_time_avg(self):
+        return self._frame_time_avg
+
+    def _set_frame_time_avg(self, data):
+        """
+        :type data: int, dict
+        :param data: The avg frame time in seconds or the job's JSON data
+        """
+        if isinstance(data, int):
+            frametime = data
+        elif isinstance(data, dict):
+            # Pulze stores times in ms, so we'll drop the last 3 digits
+            # If there are only 3 digits... well, round up to 1
+            frametime_raw = data["statistic"]["calc_job_work_time"]
+            if len(str(frametime_raw)) > 3:
+                frametime = int(str(frametime_raw)[:-3])
+            else:
+                frametime = 1
+
+        self._frame_time_avg = frametime
+
+    frame_time = property(_get_frame_time_avg, _set_frame_time_avg)
+
+
+class BeanProject:
+    """
+    Stores the job data for a given project, and provides methods for generating reports.
+    """
+    def __init__(self, name):
+        """
+        :type name: String
+        :param name: The project name from Pulze
+        """
+        self.name = name
+        self.description = None
+        self._jobs = {}
+        self._job_count = 0
+        self._time_start = None
+        self._time_end = None
+        self._time_farm = 0
+        self._time_avg = 0
+
+        self._stats_ready = False
+
+    # ---------------------------------------------------
+    #                    Properties
+    # ---------------------------------------------------
+
+    def _get_job_count(self):
+        return self._job_count
+
+    job_count = property(_get_job_count)
+
+    def _get_time_start(self):
+        if self._stats_ready is False:
+            self.update_stats()
+        return self._time_start
+
+    time_start = property(_get_time_start)
+
+    def _get_time_end(self):
+        if self._stats_ready is False:
+            self.update_stats()
+        return self._time_end
+
+    time_end = property(_get_time_end)
+
+    def _get_time_farm(self):
+        if self._stats_ready is False:
+            self.update_stats()
+        return self._time_farm
+
+    time_farm = property(_get_time_farm)
+
+    def _get_time_avg(self):
+        if self._stats_ready is False:
+            self.update_stats()
+        return self._time_avg
+
+    time_avg = property(_get_time_avg)
+
+    # ---------------------------------------------------
+    #                     Methods
+    # ---------------------------------------------------
+
+    def add_job(self, job):
+        """
+        Adds a job to this project.  Does not check for duplicate entries, as we use the Pulze ID hash as a key.
+        :type job: Bean
+        :param job: An initialized Bean, preferably from this project
+        """
+        self._jobs[job.job_id] = job
+        self._job_count += 1
+        self._stats_ready = False
+
+    def get_job(self, job_id):
+        """
+        Returns a job from this project by its ID.  Does not remove it from the project.
+        :type job_id: String
+        :param job_id: ID of the job to be returned
+        :return: A Bean, or None if the job is invalid
+        """
+        try:
+            return self._jobs[job_id]
+        except KeyError:
+            _log.warning("Tried to get Job %s from Project %s, but it doesn't exist!" % job_id, self.name)
+            return None
+
+    def remove_job(self, job_id):
+        """
+        Removes a job from this project by its ID.
+        :type job_id: String
+        :param job_id: ID of the job to be removed
+        """
+        try:
+            del self._jobs[job_id]
+            self._job_count -= 1
+            self._stats_ready = False
+        except KeyError:
+            _log.warning("Tried to remove Job %s from Project %s, but it doesn't exist!" % job_id, self.name)
+
+    def update_stats(self):
+        """
+        Updates statistics for the whole project using its jobs' data
+        """
+        time_start = None
+        time_end = None
+        time_farm = 0
+        time_avg = 0
+
+        for job in self._jobs:
+            job = self._jobs[job]
+
+            if time_start is None or job.submitted < time_start:
+                time_start = job.submitted
+
+            if time_end is None or job.completed > time_end:
+                time_end = job.completed
+
+            time_farm += job.render_time
+
+            time_avg += job.frame_time
+
+        time_avg = time_avg / self.job_count
+
+        self._time_start = time_start
+        self._time_end = time_end
+        self._time_farm = time_farm
+        self._time_avg = time_avg
+
+        self._stats_ready = True
+
+
+class BeanProjectWidget(QtW.QWidget):
+    """
+    A GUI Widget for each Project entry.
+    Works with a corresponding BeanProject to generate project reports, etc.
+    """
+
+    def __init__(self, project, parent=None):
+        """
+        :type project: BeanProject
+        :param project: The corresponding BeanProject
+        :param parent: Optional.  From the Qt Widget class, can immediately specify a parent widget.
+        """
+        super().__init__(parent)
+
+        self._parent = parent
+        self._name = project.name
+        self._project = project
+        self._layout_main = QtW.QVBoxLayout()
+        self.setLayout(self._layout_main)
+        self.setObjectName("BeanProjectMain")
+
+        self._expanded = False
+
+        # ---------------------------------------------------
+        #                 Widget Construction
+        # ---------------------------------------------------
+
+        self._btn_header = QtW.QPushButton()
+        self._btn_header.setObjectName("Header")
+        self._lbl_name = QtW.QLabel(self._name)
+        self._details_box = QtW.QWidget()
+        self._details_box.setObjectName("Details")
+
+        # ---------------------------------------------------
+        #                   Widget Layout
+        # ---------------------------------------------------
+
+        header_layout = QtW.QHBoxLayout()
+        self._btn_header.setLayout(header_layout)
+        header_layout.addWidget(self._lbl_name)
+        header_layout.addStretch()
+        self._layout_main.addWidget(self._btn_header)
+        self._layout_main.addWidget(self._details_box)
+
+        layout_details = QtW.QVBoxLayout()
+        self._details_box.setLayout(layout_details)
+
+        # ---------------------------------------------------
+        #                   Widget Styling
+        # ---------------------------------------------------
+
+        style = """
+            
+            QPushButton#Header {
+                margin: 0px;
+                padding: 10px;
+                border-style: none;
+                background-color: #CDCDCD;
+            }
+            
+            #Header:hover {
+                background-color: #DEDEDE;
+            }
+            
+            #Header:pressed,
+            #Header:checked,
+            #Header:selected {
+            }
+            
+            #Details {
+                margin: 0px;
+                background-color: red;
+            }
+        
+        """
+
+        self.setStyleSheet(style)
+
+        self._layout_main.setSpacing(0)
+
+        self._details_box.hide()
+
+        # ---------------------------------------------------
+        #                  Widget Connections
+        # ---------------------------------------------------
+
+        self._btn_header.clicked.connect(self._rollout_handler)
+
+        # ---------------------------------------------------
+        #                    End of Init
+
+    def _rollout_handler(self):
+        state = self._expanded
+
+        if state:
+            self._details_box.hide()
+            self._expanded = False
+        else:
+            self._details_box.show()
+            self._expanded = True
+
+            # TEMP -- Log some info from the project
+            output = ("%s -- " % self._project.name)
+            output += ("Jobs: %d" % self._project.job_count)
+            output += (", Started: %s" % dt.utcfromtimestamp(self._project.time_start).strftime("%Y-%m-%d %H:%M"))
+            output += (", Ended: %s" % dt.utcfromtimestamp(self._project.time_end).strftime("%Y-%m-%d %H:%M"))
+            output += (", Farm Time: %s hours" % str(round(self._project.time_farm / 3600, 2)))
+            output += (", Avg Frame Time: %s minutes" % str(round(self._project.time_avg / 60, 2)))
+
+            _log.info(output)
+
+
 class BeanCounterUI(QtW.QMainWindow):
+    """
+    The main UI for BeanCounter
+    """
 
     scan_dir = Signal(Path)
 
@@ -143,28 +604,28 @@ class BeanCounterUI(QtW.QMainWindow):
         # Main Style Sheet
         style = """
         
-        QLayout {
-            margin: 0px;
-            spacing: 5px;
-        }
-        
-        #mainLayout {
-            margin: 10px;
-        }
-        
-        #scanPath {
-            min-width: 150px;
-        }
-        
-        #projLayout {
-        }
-        
-        #projectLabel {
-            font: 14px;
-        }
-        
-        #scanBtn {
-        }
+            QLayout {
+                margin: 0px;
+                spacing: 5px;
+            }
+            
+            #mainLayout {
+                margin: 10px;
+            }
+            
+            #scanPath {
+                min-width: 150px;
+            }
+            
+            #projLayout {
+            }
+            
+            #projectLabel {
+                font: 14px;
+            }
+            
+            #scanBtn {
+            }
         
         """
         self.setStyleSheet(style)
@@ -193,253 +654,15 @@ class BeanCounterUI(QtW.QMainWindow):
         # self._proj_scrollarea.show()
         self.scan_dir.emit(Path(r"D:\Josh\Documents\_BDF\Dev\python\beanCounter\testDir\PulzeRepository"))
 
-    @Slot(str)
-    def add_proj(self, text):
-        new_proj = QtW.QLabel(text)
+    @Slot(BeanProject)
+    def add_proj(self, project):
+        new_proj = BeanProjectWidget(project)
         new_proj.setProperty("Title", "project")
         self._proj_scroll_layout.addWidget(new_proj)
 
     # ---------------------------------------------------
     #                Properties / Slots
     # ---------------------------------------------------
-
-
-class BeanCounter(QObject):
-
-    def __init__(self, app):
-        super().__init__()
-
-        self._app = app
-        self._beancounter_ui = BeanCounterUI(self, app)
-        self._beancounter_ui.scan_dir.connect(self._scan_dir)
-
-        # ---------------------------------------------------
-        #                    Logger Setup
-        # ---------------------------------------------------
-
-        # Attach the console logger (DEV ONLY)
-        if not compiled:
-            _log_root.addHandler(bean_loggers.LogToConsole())
-
-        self._beancounter_ui.show()
-        # ---------------------------------------------------
-        #                     End of Init
-
-    # ---------------------------------------------------
-    #                   Methods / Slots
-    # ---------------------------------------------------
-
-    def _scan_dir(self, path):
-        """
-        :type path: Path
-        :param path: Path to the PulzeRepository directory to be scanned
-        """
-        pulze_dir = path
-        archive_dir = pulze_dir / r"jobs\archive"
-
-        _log.info('Checking for jobs in "%s"...' % archive_dir)
-        jobs = self._collect_jobs(archive_dir)
-        _log.info("Found %d jobs" % len(jobs))
-
-        jobs_data = {}
-        for job in jobs:
-            job = Bean(job)
-            try:
-                jobs_data[job.proj][job.job_id] = job
-            except KeyError:
-                jobs_data[job.proj] = {}
-                jobs_data[job.proj][job.job_id] = job
-
-        projects = []
-        projects_log = "\nProjects:\n"
-        for proj in jobs_data:
-            projects.append(proj)
-            self._beancounter_ui.add_proj(proj)
-
-            projects_log += "  - %s\n" % proj
-
-        _log.info("Found %d Projects" % len(projects))
-        _log.debug(projects_log)
-
-        _log.info("Done")
-
-        return jobs_data
-
-    def _collect_jobs(self, tgt_dir):
-        """
-        Scans a directory and its subdirectories for Pulze Render Manager JSON files
-        :param tgt_dir:
-        :return: A List of Paths to the discovered jobs
-        """
-
-        jobs = []
-
-        with os.scandir(tgt_dir) as entries:
-            for entry in entries:
-
-                entry = Path(entry)
-                # _log.info('Checking "%s"...' % entry.name)
-
-                # Recurse into subdirectories
-                if entry.is_dir():
-                    jobs = jobs + self._collect_jobs(entry)
-
-                elif entry.suffix == ".json":
-                    jobs.append(entry)
-
-        return jobs
-
-    # ---------------------------------------------------
-    #                     Properties
-    # ---------------------------------------------------
-
-
-class Bean:
-    """
-    Stores Pulze job information that we care about
-    """
-
-    def __init__(self, job):
-        """
-        :type job: Path
-        :param job: Path to a Pulze Job JSON file
-        """
-
-        self._job_path = job
-        self._job_info = {"id": None,
-                          "name": None,
-                          "proj": None,
-                          "submitted": None,
-                          "completed": None,
-                          "render time": None,
-                          "frame time": None}
-
-        with open(job, "r") as file:
-            data = json.load(file)
-            self.job_id = data["id"]
-            self.name = data["name"]
-            self.proj = data["metadata"]["project"]["number"]
-            self.submitted = data["time"]["submited"]
-            self.completed = data["time"]["end"]
-            self.render_time = data
-            self.frame_time = data
-
-    # ---------------------------------------------------
-    #                    Properties
-    # ---------------------------------------------------
-    def _get_job_id(self):
-        return self._job_info["id"]
-
-    def _set_job_id(self, job_id):
-        """
-        :type job_id: str
-        :param job_id: The Job's Pulze ID
-        """
-        self._job_info["id"] = job_id
-
-    job_id = property(_get_job_id, _set_job_id)
-
-    def _get_name(self):
-        return self._job_info["name"]
-
-    def _set_name(self, name):
-        """
-        :type name: str
-        :param name: The Job's human-readable name
-        """
-        self._job_info["name"] = name
-
-    name = property(_get_name, _set_name)
-
-    def _get_proj(self):
-        return self._job_info["proj"]
-
-    def _set_proj(self, proj):
-        """
-        :type proj: str
-        :param proj: The Job's project code
-        """
-        self._job_info["proj"] = proj
-
-    proj = property(_get_proj, _set_proj)
-
-    def _get_submitted(self):
-        return self._job_info["submitted"]
-
-    def _set_submitted(self, timestamp):
-        """
-        :type timestamp: int
-        :param timestamp: A UNIX timestamp for when the job was submitted
-        """
-        # If we have ms in the timestamp, toss 'em
-        if len(str(timestamp)) > 10:
-            timestamp = int(str(timestamp)[:10])
-        self._job_info["submitted"] = timestamp
-
-    submitted = property(_get_submitted, _set_submitted)
-
-    def _get_completed(self):
-        return self._job_info["completed"]
-
-    def _set_completed(self, timestamp):
-        """
-        :type timestamp: int
-        :param timestamp: A UNIX timestamp for when the job completed
-        """
-        # If we have ms in the timestamp, toss 'em
-        if len(str(timestamp)) > 10:
-            timestamp = int(str(timestamp)[:10])
-        self._job_info["completed"] = timestamp
-
-    completed = property(_get_completed, _set_completed)
-
-    def _get_render_time(self):
-        return self._job_info["render time"]
-
-    def _set_render_time(self, data):
-        """
-        :type data: int, dict
-        :param data: The render time in seconds or the job's JSON data
-        """
-        if isinstance(data, int):
-            rendertime = data
-        elif isinstance(data, dict):
-            # Pulze stores times in ms, so we'll drop the last 3 digits
-            # If there are only 3 digits... well, round up to 1
-            frametime_raw = data["statistic"]["calc_job_work_time"]
-            if len(str(frametime_raw)) > 3:
-                frametime = int(str(frametime_raw)[:-3])
-            else:
-                frametime = 1
-            frames = data["statistic"]["t_all"]
-            rendertime = frametime * frames
-
-        self._job_info["render time"] = rendertime
-
-    render_time = property(_get_render_time, _set_render_time)
-
-    def _get_frame_time(self):
-        return self._job_info["frame time"]
-
-    def _set_frame_time(self, data):
-        """
-        :type data: int, dict
-        :param data: The avg frame time in seconds or the job's JSON data
-        """
-        if isinstance(data, int):
-            frametime = data
-        elif isinstance(data, dict):
-            # Pulze stores times in ms, so we'll drop the last 3 digits
-            # If there are only 3 digits... well, round up to 1
-            frametime_raw = data["statistic"]["calc_job_work_time"]
-            if len(str(frametime_raw)) > 3:
-                frametime = int(str(frametime_raw)[:-3])
-            else:
-                frametime = 1
-
-        self._job_info["frame time"] = frametime
-
-    frame_time = property(_get_frame_time, _set_frame_time)
 
 
 def main():
