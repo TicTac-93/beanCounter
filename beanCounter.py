@@ -28,11 +28,11 @@ from PySide2.QtCore import Qt, QObject, Slot, Signal
 
 # Misc
 # from memory_profiler import profile
-from datetime import datetime as dt
 from sys import argv, exit
 from pathlib import Path
 # import threading
 import logging
+import time
 import json
 import sys
 import os
@@ -92,6 +92,8 @@ class BeanCounter(QObject):
         pulze_dir = path
         archive_dir = pulze_dir / r"jobs\archive"
 
+        scan_dir_start = time.perf_counter()
+
         _log.info('Checking for jobs in "%s"...' % archive_dir)
         jobs = self._collect_jobs(archive_dir)
         _log.info("Found %d jobs" % len(jobs))
@@ -111,10 +113,11 @@ class BeanCounter(QObject):
 
             projects_log += "  - %s\n" % project
 
+        scan_dir_end = time.perf_counter()
         _log.info("Found %d Projects" % len(self._projects.keys()))
         _log.debug(projects_log)
 
-        _log.info("Done")
+        _log.info("Done in %.2f seconds" % (scan_dir_end - scan_dir_start))
 
     def _collect_jobs(self, tgt_dir):
         """
@@ -429,6 +432,11 @@ class BeanProjectWidget(QtW.QWidget):
         self._lbl_name = QtW.QLabel(self._name)
         self._details_box = QtW.QWidget()
         self._details_box.setObjectName("Details")
+        self._li_start = LineItem("Started", time.strftime("%Y-%m-%d %H:%M", time.gmtime(self._project.time_start)))
+        self._li_end = LineItem("Ended", time.strftime("%Y-%m-%d %H:%M", time.gmtime(self._project.time_end)))
+        self._li_jobs = LineItem("Jobs", str(self._project.job_count))
+        self._li_hours = LineItem("Farm Time", str(round(self._project.time_farm / 3600, 2)) + " hours")
+        self._li_frame_time = LineItem("Avg Frame Time", str(round(self._project.time_avg / 60, 2)) + " minutes")
 
         # ---------------------------------------------------
         #                   Widget Layout
@@ -441,12 +449,19 @@ class BeanProjectWidget(QtW.QWidget):
         self._layout_main.addWidget(self._btn_header)
         self._layout_main.addWidget(self._details_box)
 
-        layout_details = QtW.QVBoxLayout()
-        self._details_box.setLayout(layout_details)
+        self._layout_details = QtW.QVBoxLayout()
+        self._layout_details.addWidget(self._li_start)
+        self._layout_details.addWidget(self._li_end)
+        self._layout_details.addWidget(self._li_jobs)
+        self._layout_details.addWidget(self._li_hours)
+        self._layout_details.addWidget(self._li_frame_time)
+        self._details_box.setLayout(self._layout_details)
 
         # ---------------------------------------------------
         #                   Widget Styling
         # ---------------------------------------------------
+
+        self._details_box.setAttribute(Qt.WA_StyledBackground, True)
 
         style = """
             
@@ -467,8 +482,11 @@ class BeanProjectWidget(QtW.QWidget):
             }
             
             #Details {
-                margin: 0px;
-                background-color: red;
+                background-color: #DEDEDE;
+            }
+            
+            #Details LineItem {
+                background-color: #EFEFEF;
             }
         
         """
@@ -476,6 +494,8 @@ class BeanProjectWidget(QtW.QWidget):
         self.setStyleSheet(style)
 
         self._layout_main.setSpacing(0)
+        self._layout_details.setSpacing(0)
+        self._layout_details.setMargin(5)
 
         self._details_box.hide()
 
@@ -499,14 +519,60 @@ class BeanProjectWidget(QtW.QWidget):
             self._expanded = True
 
             # TEMP -- Log some info from the project
-            output = ("%s -- " % self._project.name)
-            output += ("Jobs: %d" % self._project.job_count)
-            output += (", Started: %s" % dt.utcfromtimestamp(self._project.time_start).strftime("%Y-%m-%d %H:%M"))
-            output += (", Ended: %s" % dt.utcfromtimestamp(self._project.time_end).strftime("%Y-%m-%d %H:%M"))
-            output += (", Farm Time: %s hours" % str(round(self._project.time_farm / 3600, 2)))
-            output += (", Avg Frame Time: %s minutes" % str(round(self._project.time_avg / 60, 2)))
+            # output = ("%s -- " % self._project.name)
+            # output += ("Jobs: %d" % self._project.job_count)
+            # output += (", Started: %s" % time.strftime("%Y-%m-%d %H:%M", time.gmtime(self._project.time_start)))
+            # output += (", Ended: %s" % time.strftime("%Y-%m-%d %H:%M", time.gmtime(self._project.time_end)))
+            # output += (", Farm Time: %s hours" % str(round(self._project.time_farm / 3600, 2)))
+            # output += (", Avg Frame Time: %s minutes" % str(round(self._project.time_avg / 60, 2)))
 
-            _log.info(output)
+            # _log.info(output)
+
+    def _update_details(self):
+        self._li_start.set_value(time.strftime("%Y-%m-%d %H:%M", time.gmtime(self._project.time_start)))
+        self._li_end.set_value(time.strftime("%Y-%m-%d %H:%M", time.gmtime(self._project.time_end)))
+        self._li_jobs.set_value(self._project.job_count)
+        self._li_hours.set_value(str(round(self._project.time_farm / 3600, 2)) + " hours")
+        self._li_frame_time.set_value(str(round(self._project.time_avg / 60, 2)) + " minutes")
+
+
+class LineItem(QtW.QWidget):
+    """
+    A simple widget to display a pair of data on a single line in the format Key:  Value
+    """
+    def __init__(self, key="", value="", parent=None):
+        """
+        :param key: The first item, justified left
+        :param value: The second item, justified right
+        :param parent: Optional
+        """
+        super().__init__(parent)
+
+        self.key = key
+        self.value = value
+
+        self._layout_main = QtW.QHBoxLayout()
+        self._lbl_key = QtW.QLabel(self.key + ": ")
+        self._lbl_value = QtW.QLabel(self.value)
+
+        self._layout_main.addWidget(self._lbl_key)
+        self._layout_main.addStretch()
+        self._layout_main.addWidget(self._lbl_value)
+
+        self.setLayout(self._layout_main)
+
+        self.setObjectName("LineItem")
+        self._layout_main.setMargin(5)
+        self._layout_main.setSpacing(0)
+        self.setAttribute(Qt.WA_StyledBackground, True)
+
+    def set_key(self, key):
+        self.key = key
+        self._lbl_key.setText(key + ": ")
+
+    def set_value(self, value):
+        self.value = value
+        self._lbl_value.setText(value)
 
 
 class BeanCounterUI(QtW.QMainWindow):
