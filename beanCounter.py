@@ -57,101 +57,13 @@ _log.info('Bean Logger reporting for duty')
 version = "DEV"
 
 
-class BeanCounter(QObject):
-
-    def __init__(self, app):
-        super().__init__()
-
-        self._app = app
-        self._beancounter_ui = BeanCounterUI(self, app)
-        self._beancounter_ui.scan_dir.connect(self._scan_dir)
-
-        self._projects = {}
-
-        # ---------------------------------------------------
-        #                    Logger Setup
-        # ---------------------------------------------------
-
-        # Attach the console logger (DEV ONLY)
-        if not compiled:
-            _log_root.addHandler(bean_loggers.LogToConsole())
-
-        self._beancounter_ui.show()
-        # ---------------------------------------------------
-        #                     End of Init
-
-    # ---------------------------------------------------
-    #                   Methods / Slots
-    # ---------------------------------------------------
-
-    def _scan_dir(self, path):
-        """
-        :type path: Path
-        :param path: Path to the PulzeRepository directory to be scanned
-        """
-        pulze_dir = path
-        archive_dir = pulze_dir / r"jobs\archive"
-
-        scan_dir_start = time.perf_counter()
-
-        _log.info('Checking for jobs in "%s"...' % archive_dir)
-        jobs = self._collect_jobs(archive_dir)
-        _log.info("Found %d jobs" % len(jobs))
-
-        for job in jobs:
-            job = Bean(job)
-            try:
-                self._projects[job.proj].add_job(job)
-            except KeyError:
-                self._projects[job.proj] = BeanProject(name=job.proj)
-                self._projects[job.proj].add_job(job)
-
-        projects_log = "\nProjects:\n"
-        for project in self._projects:
-
-            self._beancounter_ui.add_proj(self._projects[project])
-
-            projects_log += "  - %s\n" % project
-
-        scan_dir_end = time.perf_counter()
-        _log.info("Found %d Projects" % len(self._projects.keys()))
-        _log.debug(projects_log)
-
-        _log.info("Done in %.2f seconds" % (scan_dir_end - scan_dir_start))
-
-    def _collect_jobs(self, tgt_dir):
-        """
-        Scans a directory and its subdirectories for Pulze Render Manager JSON files
-        :param tgt_dir:
-        :return: A List of Paths to the discovered jobs
-        """
-
-        jobs = []
-
-        with os.scandir(tgt_dir) as entries:
-            for entry in entries:
-
-                entry = Path(entry)
-                # _log.info('Checking "%s"...' % entry.name)
-
-                # Recurse into subdirectories
-                if entry.is_dir():
-                    jobs = jobs + self._collect_jobs(entry)
-
-                elif entry.suffix == ".json":
-                    jobs.append(entry)
-
-        return jobs
-
-    # ---------------------------------------------------
-    #                     Properties
-    # ---------------------------------------------------
-
-
 class Bean:
     """
     Stores Pulze job information that we care about
     """
+
+    # TODO: Detect when job statistics are corrupt and re-calculate
+    # So far, we've seen jobs w/ aggregate statistics all saved as zero
 
     def __init__(self, job):
         """
@@ -430,6 +342,8 @@ class BeanProjectWidget(QtW.QWidget):
         self._btn_header = QtW.QPushButton()
         self._btn_header.setObjectName("Header")
         self._lbl_name = QtW.QLabel(self._name)
+        self._collapse_box = QtW.QWidget()
+        self._collapse_box.setObjectName("Collapse")
         self._details_box = QtW.QWidget()
         self._details_box.setObjectName("Details")
         self._li_start = LineItem("Started", time.strftime("%Y-%m-%d %H:%M", time.gmtime(self._project.time_start)))
@@ -437,6 +351,9 @@ class BeanProjectWidget(QtW.QWidget):
         self._li_jobs = LineItem("Jobs", str(self._project.job_count))
         self._li_hours = LineItem("Farm Time", str(round(self._project.time_farm / 3600, 2)) + " hours")
         self._li_frame_time = LineItem("Avg Frame Time", str(round(self._project.time_avg / 60, 2)) + " minutes")
+        self._btn_merge = QtW.QPushButton("MRG")
+        self._btn_merge.setObjectName("Merge")
+        self._btn_more = QtW.QPushButton("More Info...")
 
         # ---------------------------------------------------
         #                   Widget Layout
@@ -446,9 +363,11 @@ class BeanProjectWidget(QtW.QWidget):
         self._btn_header.setLayout(header_layout)
         header_layout.addWidget(self._lbl_name)
         header_layout.addStretch()
+        header_layout.addWidget(self._btn_merge)
         self._layout_main.addWidget(self._btn_header)
-        self._layout_main.addWidget(self._details_box)
+        self._layout_main.addWidget(self._collapse_box)
 
+        self._layout_collapse = QtW.QVBoxLayout()
         self._layout_details = QtW.QVBoxLayout()
         self._layout_details.addWidget(self._li_start)
         self._layout_details.addWidget(self._li_end)
@@ -456,18 +375,26 @@ class BeanProjectWidget(QtW.QWidget):
         self._layout_details.addWidget(self._li_hours)
         self._layout_details.addWidget(self._li_frame_time)
         self._details_box.setLayout(self._layout_details)
+        self._collapse_box.setLayout(self._layout_collapse)
+        self._layout_collapse.addWidget(self._details_box)
+
+        layout_options = QtW.QHBoxLayout()
+        layout_options.addStretch()
+        layout_options.addWidget(self._btn_more)
+        self._layout_collapse.addLayout(layout_options)
 
         # ---------------------------------------------------
         #                   Widget Styling
         # ---------------------------------------------------
 
-        self._details_box.setAttribute(Qt.WA_StyledBackground, True)
+        self._collapse_box.setAttribute(Qt.WA_StyledBackground, True)
 
         style = """
             
             QPushButton#Header {
+                height: auto;
+                padding: 5px;
                 margin: 0px;
-                padding: 10px;
                 border-style: none;
                 background-color: #CDCDCD;
             }
@@ -481,23 +408,29 @@ class BeanProjectWidget(QtW.QWidget):
             #Header:selected {
             }
             
-            #Details {
+            #Collapse {
                 background-color: #DEDEDE;
             }
             
-            #Details LineItem {
+            #Details {
                 background-color: #EFEFEF;
             }
         
         """
 
-        self.setStyleSheet(style)
-
+        # Having trouble getting these to stick using the stylesheet
         self._layout_main.setSpacing(0)
+        self._layout_main.setMargin(0)
+        self._layout_collapse.setSpacing(5)
+        self._layout_collapse.setMargin(5)
         self._layout_details.setSpacing(0)
         self._layout_details.setMargin(5)
 
-        self._details_box.hide()
+        self._btn_merge.setFixedSize(30, 30)
+
+        self.setStyleSheet(style)
+
+        self._collapse_box.hide()
 
         # ---------------------------------------------------
         #                  Widget Connections
@@ -512,10 +445,10 @@ class BeanProjectWidget(QtW.QWidget):
         state = self._expanded
 
         if state:
-            self._details_box.hide()
+            self._collapse_box.hide()
             self._expanded = False
         else:
-            self._details_box.show()
+            self._collapse_box.show()
             self._expanded = True
 
             # TEMP -- Log some info from the project
@@ -575,6 +508,97 @@ class LineItem(QtW.QWidget):
         self._lbl_value.setText(value)
 
 
+class BeanCounter(QObject):
+
+    def __init__(self, app):
+        super().__init__()
+
+        self._app = app
+        self._beancounter_ui = BeanCounterUI(self, app)
+        self._beancounter_ui.scan_dir.connect(self._scan_dir)
+
+        self._projects = {}
+
+        # ---------------------------------------------------
+        #                    Logger Setup
+        # ---------------------------------------------------
+
+        # Attach the console logger (DEV ONLY)
+        if not compiled:
+            _log_root.addHandler(bean_loggers.LogToConsole())
+
+        self._beancounter_ui.show()
+        # ---------------------------------------------------
+        #                     End of Init
+
+    # ---------------------------------------------------
+    #                   Methods / Slots
+    # ---------------------------------------------------
+
+    def _scan_dir(self, path):
+        """
+        :type path: Path
+        :param path: Path to the PulzeRepository directory to be scanned
+        """
+        pulze_dir = path
+        archive_dir = pulze_dir / r"jobs\archive"
+
+        scan_dir_start = time.perf_counter()
+
+        _log.info('Checking for jobs in "%s"...' % archive_dir)
+        jobs = self._collect_jobs(archive_dir)
+        _log.info("Found %d jobs" % len(jobs))
+
+        for job in jobs:
+            job = Bean(job)
+            try:
+                self._projects[job.proj].add_job(job)
+            except KeyError:
+                self._projects[job.proj] = BeanProject(name=job.proj)
+                self._projects[job.proj].add_job(job)
+
+        projects_log = "\nProjects:\n"
+        for project in self._projects:
+
+            self._beancounter_ui.add_proj(self._projects[project])
+
+            projects_log += "  - %s\n" % project
+
+        scan_dir_end = time.perf_counter()
+        _log.info("Found %d Projects" % len(self._projects.keys()))
+        _log.debug(projects_log)
+
+        _log.info("Done in %.2f seconds" % (scan_dir_end - scan_dir_start))
+
+    def _collect_jobs(self, tgt_dir):
+        """
+        Scans a directory and its subdirectories for Pulze Render Manager JSON files
+        :param tgt_dir:
+        :return: A List of Paths to the discovered jobs
+        """
+
+        jobs = []
+
+        with os.scandir(tgt_dir) as entries:
+            for entry in entries:
+
+                entry = Path(entry)
+                # _log.info('Checking "%s"...' % entry.name)
+
+                # Recurse into subdirectories
+                if entry.is_dir():
+                    jobs = jobs + self._collect_jobs(entry)
+
+                elif entry.suffix == ".json":
+                    jobs.append(entry)
+
+        return jobs
+
+    # ---------------------------------------------------
+    #                     Properties
+    # ---------------------------------------------------
+
+
 class BeanCounterUI(QtW.QMainWindow):
     """
     The main UI for BeanCounter
@@ -601,16 +625,17 @@ class BeanCounterUI(QtW.QMainWindow):
         self._btn_browse = QtW.QPushButton("Browse...")
         self._le_directory = QtW.QLineEdit(r"Path\To\PulzeRepository")
         self._le_directory.setObjectName("scanPath")
+        self._btn_scan = QtW.QPushButton("Scan Directory")
+        self._btn_scan.setObjectName("scanBtn")
 
         # Projects
         self._lbl_projects = QtW.QLabel("Projects:")
         self._lbl_projects.setObjectName("projectLabel")
-        self._btn_scan = QtW.QPushButton("Scan Directory")
-        self._btn_scan.setObjectName("scanBtn")
 
         # Project Scroll Area
         self._proj_scroll = QtW.QScrollArea()
         self._proj_scroll_widget = QtW.QWidget()
+        self._proj_scroll_widget.setObjectName("scrollWidget")
         self._proj_scroll_layout = QtW.QVBoxLayout()
 
         self._btn_count = QtW.QPushButton("Count Beans")
@@ -628,16 +653,16 @@ class BeanCounterUI(QtW.QMainWindow):
         path_layout.addWidget(self._btn_browse)
         path_layout.addWidget(self._le_directory)
         layout.addLayout(path_layout)
+        layout.addWidget(self._btn_scan)
 
         # Projects Layout
         proj_layout = QtW.QVBoxLayout()
-        proj_layout.setObjectName("projLayout")
-        proj_layout.addWidget(self._btn_scan)
-        layout.addWidget(self._lbl_projects)
+        proj_layout.addWidget(self._lbl_projects)
 
         # Projects Scroll
         # Use second layout so we can add a stretch after our layout contents
         proj_scroll_layout2 = QtW.QVBoxLayout()
+        proj_scroll_layout2.setObjectName("scrollLayout2")
         self._proj_scroll_widget.setLayout(proj_scroll_layout2)
         proj_scroll_layout2.addLayout(self._proj_scroll_layout)
         proj_scroll_layout2.addStretch()
@@ -669,32 +694,35 @@ class BeanCounterUI(QtW.QMainWindow):
 
         # Main Style Sheet
         style = """
-        
+
             QLayout {
                 margin: 0px;
-                spacing: 5px;
             }
-            
+
             #mainLayout {
                 margin: 10px;
             }
-            
+
             #scanPath {
                 min-width: 150px;
             }
-            
-            #projLayout {
-            }
-            
+
             #projectLabel {
                 font: 14px;
             }
             
+            #scrollWidget {
+            }
+
             #scanBtn {
             }
-        
+
         """
         self.setStyleSheet(style)
+
+        # Having trouble getting these to work using the stylesheet
+        proj_scroll_layout2.setMargin(10)
+        proj_scroll_layout2.setSpacing(10)
 
         self._proj_scroll.setWidgetResizable(True)
         self._proj_scroll.setMinimumSize(200, 150)
