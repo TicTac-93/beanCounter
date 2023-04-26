@@ -30,7 +30,7 @@ from PySide2.QtCore import Qt, QObject, Slot, Signal
 # from memory_profiler import profile
 from sys import argv, exit
 from pathlib import Path
-# import threading
+import threading
 import logging
 import time
 import json
@@ -65,6 +65,72 @@ class DelegateAlignRight(QtW.QStyledItemDelegate):
     def initStyleOption(self, option, index):
         super().initStyleOption(option, index)
         option.displayAlignment = (Qt.AlignRight | Qt.AlignVCenter)
+
+
+class BeanTableDateItem(QtW.QTableWidgetItem):
+    """
+    Custom QTableWidgetItem to handle sorting dates correctly.
+    We can actually leave this as an alphanumeric sort so long as we use YYYY-MM-DD-HH-MM format,
+    But we'll set this up in case we need it later.
+    """
+    def __init__(self, value):
+        super().__init__(value)
+
+        # We won't be modifying cell values at all, so we'll just keep the value handy in a new var
+        self.value = value
+
+
+class BeanTableFrameItem(QtW.QTableWidgetItem):
+    """
+    Custom QTableWidgetItem to handle sorting Frame Counts correctly.
+    Simply converts the values to int before comparing.
+    """
+    def __init__(self, value):
+        super().__init__(value)
+
+        # We won't be modifying cell values at all, so we'll just keep the value handy in a new var
+        self.value = value
+
+    # Custom less-than comparison to make sure this gets turned back into a number
+    def __lt__(self, other):
+        if isinstance(other, BeanTableFrameItem):
+            # Ideally compare it this way
+            return int(self.value) < int(other.value)
+        else:
+            # Fallback to the default method
+            return super(QtW.QTableWidgetItem, self).__lt__(other)
+
+
+class BeanTableFrameTimeItem(QtW.QTableWidgetItem):
+    """
+    Custom QTableWidgetItem to handle sorting Avg Frame Times correctly.
+    Drops any non-numeric chars and then performs a float comparison.
+    """
+    def __init__(self, value):
+        super().__init__(value)
+
+        # We won't be modifying cell values at all, so we'll just keep the value handy in a new var
+        self.value = value
+
+    # Custom less-than comparison to make sure this gets turned back into a number
+    def __lt__(self, other):
+        if isinstance(other, BeanTableFrameTimeItem):
+            # Ideally compare it this way
+            # Run through the two strings, only keeping numeric and . chars
+            approved = "0123456789."
+            this_value = ""
+            that_value = ""
+
+            for char in self.value:
+                this_value += char if char in approved else ""
+            for char in other.value:
+                that_value += char if char in approved else ""
+
+            return float(this_value) < float(that_value)
+
+        else:
+            # Fallback to the default method
+            return super(QtW.QTableWidgetItem, self).__lt__(other)
 
 
 class Bean:
@@ -514,25 +580,24 @@ class BPDetailsUI(QtW.QWidget):
         self._tbl_jobs.setRowCount(self._project.job_count)
         self._tbl_jobs.setColumnCount(6)
 
-        self._scroll_area = QtW.QScrollArea()
-
         # ---------------------------------------------------
         #                   Widget Layout
         # ---------------------------------------------------
 
-        self._layout_main.addWidget(self._scroll_area)
-        self._scroll_area.setWidget(self._tbl_jobs)
+        self._layout_main.addWidget(self._tbl_jobs)
 
         # ---------------------------------------------------
         #                  Widget Styling
         # ---------------------------------------------------
 
+        # Cell text alignment
         delegate = DelegateAlignRight(self._tbl_jobs)
         self._tbl_jobs.setItemDelegateForColumn(2, delegate)
         self._tbl_jobs.setItemDelegateForColumn(3, delegate)
         self._tbl_jobs.setItemDelegateForColumn(4, delegate)
         self._tbl_jobs.setItemDelegateForColumn(5, delegate)
 
+        # Column titles and sizing
         self._tbl_jobs.setHorizontalHeaderLabels(["Job Name", "Date", "Frames", "Avg Time", "Cost", "$/Frame"])
         header = self._tbl_jobs.horizontalHeader()
         header.setSectionResizeMode(0, QtW.QHeaderView.Stretch)
@@ -542,8 +607,7 @@ class BPDetailsUI(QtW.QWidget):
         header.setSectionResizeMode(4, QtW.QHeaderView.ResizeToContents)
         header.setSectionResizeMode(5, QtW.QHeaderView.ResizeToContents)
 
-        self._scroll_area.setWidgetResizable(True)
-        self._scroll_area.setMinimumSize(200, 150)
+        self._tbl_jobs.setMinimumSize(500, 250)
 
         # ---------------------------------------------------
         #                  Table Population
@@ -557,11 +621,11 @@ class BPDetailsUI(QtW.QWidget):
             self._tbl_jobs.setItem(i, 0,
                                    QtW.QTableWidgetItem(job.name))
             self._tbl_jobs.setItem(i, 1,
-                                   QtW.QTableWidgetItem(time.strftime("%Y-%m-%d %H:%M", time.gmtime(job.submitted))))
+                                   BeanTableDateItem(time.strftime("%Y-%m-%d %H:%M", time.gmtime(job.submitted))))
             self._tbl_jobs.setItem(i, 2,
-                                   QtW.QTableWidgetItem(str(job.frame_count)))
+                                   BeanTableFrameItem(str(job.frame_count)))
             self._tbl_jobs.setItem(i, 3,
-                                   QtW.QTableWidgetItem("%.2f min" % (job.frame_time / 60.0)))
+                                   BeanTableFrameTimeItem("%.2f min" % (job.frame_time / 60.0)))
             self._tbl_jobs.setItem(i, 4,
                                    QtW.QTableWidgetItem("CALC COST"))
             self._tbl_jobs.setItem(i, 5,
@@ -638,12 +702,18 @@ class BeanCounterUI(QtW.QMainWindow):
         main_widget = QtW.QWidget()
         self.setCentralWidget(main_widget)
         self._status_bar = self.statusBar()
+        self._status_major = QtW.QLabel()
 
         # Path Selection
-        self._btn_browse = QtW.QPushButton("Browse...")
-        self._le_directory = QtW.QLineEdit(r"Path\To\PulzeRepository")
-        self._le_directory.setObjectName("scanPath")
-        self._btn_scan = QtW.QPushButton("Scan Directory")
+        self._btn_browse_repo = QtW.QPushButton("Browse...")
+        self._lbl_archive = QtW.QLabel("Pulze Job Archive:")
+        self._le_path_archive = QtW.QLineEdit()
+        self._le_path_archive.setObjectName("ReadOnly")
+        self._lbl_db = QtW.QLabel("BeanCounter Database:")
+        self._le_path_db = QtW.QLineEdit()
+        self._le_path_db.setObjectName("ReadOnly")
+
+        self._btn_scan = QtW.QPushButton("Scan Pulze Jobs")
         self._btn_scan.setObjectName("scanBtn")
 
         # Projects
@@ -665,12 +735,17 @@ class BeanCounterUI(QtW.QMainWindow):
         # Main Layout
         layout = QtW.QVBoxLayout(main_widget)
         layout.setObjectName("mainLayout")
+        self._status_bar.addWidget(self._status_major)
 
         # Path Layout
-        path_layout = QtW.QHBoxLayout()
-        path_layout.addWidget(self._btn_browse)
-        path_layout.addWidget(self._le_directory)
-        layout.addLayout(path_layout)
+        archive_layout = QtW.QHBoxLayout()
+        archive_layout.addWidget(self._lbl_archive)
+        archive_layout.addWidget(self._le_path_archive)
+        db_layout = QtW.QHBoxLayout()
+        db_layout.addWidget(self._lbl_db)
+        db_layout.addWidget(self._le_path_db)
+        layout.addLayout(archive_layout)
+        layout.addLayout(db_layout)
         layout.addWidget(self._btn_scan)
 
         # Projects Layout
@@ -721,8 +796,11 @@ class BeanCounterUI(QtW.QMainWindow):
                 margin: 10px;
             }
 
-            #scanPath {
-                min-width: 150px;
+            #ReadOnly {
+                background: rgba(0,0,0,0);
+                border: none;
+                color: #111111;
+                text-align: left;
             }
 
             #projectLabel {
@@ -742,6 +820,14 @@ class BeanCounterUI(QtW.QMainWindow):
         proj_scroll_layout2.setMargin(10)
         proj_scroll_layout2.setSpacing(10)
 
+        # Directories
+        self._le_path_archive.setReadOnly(True)
+        self._le_path_archive.setText("Path/To/Pulze/Repository")
+        self._le_path_archive.setCursorPosition(0)
+        self._le_path_db.setReadOnly(True)
+        self._le_path_db.setText("Path/To/BeanCounter/Database.xml")
+        self._le_path_db.setCursorPosition(0)
+
         self._proj_scroll.setWidgetResizable(True)
         self._proj_scroll.setMinimumSize(200, 150)
 
@@ -757,7 +843,7 @@ class BeanCounterUI(QtW.QMainWindow):
         #                     End of Init
 
     # ---------------------------------------------------
-    #                  Methods / Slots
+    #                   Methods / Slots
     # ---------------------------------------------------
 
     def scan_dir_handler(self):
@@ -772,6 +858,14 @@ class BeanCounterUI(QtW.QMainWindow):
         new_proj.setProperty("Title", "project")
         self._proj_scroll_layout.addWidget(new_proj)
 
+    @Slot(str)
+    def status_minor(self, text):
+        self._status_bar.showMessage(text)
+
+    @Slot(str)
+    def status_major(self, text):
+        self._status_major.setText(text)
+
     # ---------------------------------------------------
     #                Properties / Slots
     # ---------------------------------------------------
@@ -779,12 +873,19 @@ class BeanCounterUI(QtW.QMainWindow):
 
 class BeanCounter(QObject):
 
+    status_major = Signal(str)
+    status_minor = Signal(str)
+    add_proj = Signal(BeanProject)
+
     def __init__(self, app):
         super().__init__()
 
         self._app = app
         self._beancounter_ui = BeanCounterUI(self, app)
-        self._beancounter_ui.scan_dir.connect(self._scan_dir)
+        self._beancounter_ui.scan_dir.connect(self.scan_dir)
+        self.status_major.connect(self._beancounter_ui.status_major)
+        self.status_minor.connect(self._beancounter_ui.status_minor)
+        self.add_proj.connect(self._beancounter_ui.add_proj)
 
         self._projects = {}
 
@@ -804,6 +905,18 @@ class BeanCounter(QObject):
     #                   Methods / Slots
     # ---------------------------------------------------
 
+    def scan_dir(self, path):
+        """
+        Runs _scan_dir() in a thread
+        :type path: Path
+        :param path: Path to the PulzeRepository directory to be scanned
+        """
+
+        thread_name = "SCAN_DIR"
+        thread = threading.Thread(target=self._scan_dir, args=(path,), name=thread_name)
+        thread.daemon = True
+        thread.start()
+
     def _scan_dir(self, path):
         """
         :type path: Path
@@ -815,6 +928,7 @@ class BeanCounter(QObject):
         scan_dir_start = time.perf_counter()
 
         _log.info('Checking for jobs in "%s"...' % archive_dir)
+
         jobs = self._collect_jobs(archive_dir)
         _log.info("Found %d jobs" % len(jobs))
 
@@ -825,11 +939,12 @@ class BeanCounter(QObject):
             except KeyError:
                 self._projects[job.proj] = BeanProject(name=job.proj)
                 self._projects[job.proj].add_job(job)
+                self.status_minor.emit("Added %s" % job.proj)
 
         projects_log = "\nProjects:\n"
         for project in self._projects:
 
-            self._beancounter_ui.add_proj(self._projects[project])
+            self.add_proj.emit(self._projects[project])
 
             projects_log += "  - %s\n" % project
 
@@ -838,6 +953,7 @@ class BeanCounter(QObject):
         _log.debug(projects_log)
 
         _log.info("Done in %.2f seconds" % (scan_dir_end - scan_dir_start))
+        self.status_minor.emit("Found %d Projects in %.2f seconds" % (len(self._projects.keys()), scan_dir_end - scan_dir_start))
 
     def _collect_jobs(self, tgt_dir):
         """
