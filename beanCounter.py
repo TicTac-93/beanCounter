@@ -57,6 +57,16 @@ _log.info('Bean Logger reporting for duty')
 version = "DEV"
 
 
+class DelegateAlignRight(QtW.QStyledItemDelegate):
+    """
+    Used for styling QTableViews
+    This will set cell text alignment to Right
+    """
+    def initStyleOption(self, option, index):
+        super().initStyleOption(option, index)
+        option.displayAlignment = (Qt.AlignRight | Qt.AlignVCenter)
+
+
 class Bean:
     """
     Stores Pulze job information that we care about
@@ -87,26 +97,27 @@ class Bean:
             self.proj = data["metadata"]["project"]["number"]
             self.submitted = data["time"]["submited"]
             self.completed = data["time"]["end"]
+            self._frame_count = data["statistic"]["t_completed"]
             self.render_time = data
             self.frame_time = data
 
     # ---------------------------------------------------
     #                    Properties
     # ---------------------------------------------------
-    def _get_job_id(self):
+    @property
+    def job_id(self):
         return self._job_id
 
-    job_id = property(_get_job_id)
-
-    def _get_name(self):
+    @property
+    def name(self):
         return self._name
 
-    name = property(_get_name)
-
-    def _get_submitted(self):
+    @property
+    def submitted(self):
         return self._submitted
 
-    def _set_submitted(self, timestamp):
+    @submitted.setter
+    def submitted(self, timestamp):
         """
         :type timestamp: int
         :param timestamp: A UNIX timestamp for when the job was submitted
@@ -116,12 +127,12 @@ class Bean:
             timestamp = int(str(timestamp)[:10])
         self._submitted = timestamp
 
-    submitted = property(_get_submitted, _set_submitted)
-
-    def _get_completed(self):
+    @property
+    def completed(self):
         return self._completed
 
-    def _set_completed(self, timestamp):
+    @completed.setter
+    def completed(self, timestamp):
         """
         :type timestamp: int
         :param timestamp: A UNIX timestamp for when the job completed
@@ -131,12 +142,16 @@ class Bean:
             timestamp = int(str(timestamp)[:10])
         self._completed = timestamp
 
-    completed = property(_get_completed, _set_completed)
+    @property
+    def frame_count(self):
+        return self._frame_count
 
-    def _get_render_time(self):
+    @property
+    def render_time(self):
         return self._render_time
 
-    def _set_render_time(self, data):
+    @render_time.setter
+    def render_time(self, data):
         """
         :type data: int, dict
         :param data: The render time in seconds or the job's JSON data
@@ -151,18 +166,17 @@ class Bean:
                 frametime = int(str(frametime_raw)[:-3])
             else:
                 frametime = 1
-            frames = data["statistic"]["t_completed"]
 
-            rendertime = frametime * frames
+            rendertime = frametime * self.frame_count
 
         self._render_time = rendertime
 
-    render_time = property(_get_render_time, _set_render_time)
-
-    def _get_frame_time_avg(self):
+    @property
+    def frame_time(self):
         return self._frame_time_avg
 
-    def _set_frame_time_avg(self, data):
+    @frame_time.setter
+    def frame_time(self, data):
         """
         :type data: int, dict
         :param data: The avg frame time in seconds or the job's JSON data
@@ -180,13 +194,12 @@ class Bean:
 
         self._frame_time_avg = frametime
 
-    frame_time = property(_get_frame_time_avg, _set_frame_time_avg)
-
 
 class BeanProject:
     """
     Stores the job data for a given project, and provides methods for generating reports.
     """
+
     def __init__(self, name):
         """
         :type name: String
@@ -207,38 +220,37 @@ class BeanProject:
     #                    Properties
     # ---------------------------------------------------
 
-    def _get_job_count(self):
+    @property
+    def job_count(self):
         return self._job_count
 
-    job_count = property(_get_job_count)
+    @property
+    def jobs(self):
+        return self._jobs
 
-    def _get_time_start(self):
+    @property
+    def time_start(self):
         if self._stats_ready is False:
             self.update_stats()
         return self._time_start
 
-    time_start = property(_get_time_start)
-
-    def _get_time_end(self):
+    @property
+    def time_end(self):
         if self._stats_ready is False:
             self.update_stats()
         return self._time_end
 
-    time_end = property(_get_time_end)
-
-    def _get_time_farm(self):
+    @property
+    def time_farm(self):
         if self._stats_ready is False:
             self.update_stats()
         return self._time_farm
 
-    time_farm = property(_get_time_farm)
-
-    def _get_time_avg(self):
+    @property
+    def time_avg(self):
         if self._stats_ready is False:
             self.update_stats()
         return self._time_avg
-
-    time_avg = property(_get_time_avg)
 
     # ---------------------------------------------------
     #                     Methods
@@ -312,7 +324,7 @@ class BeanProject:
         self._stats_ready = True
 
 
-class BeanProjectWidget(QtW.QWidget):
+class BPWidget(QtW.QWidget):
     """
     A GUI Widget for each Project entry.
     Works with a corresponding BeanProject to generate project reports, etc.
@@ -418,7 +430,7 @@ class BeanProjectWidget(QtW.QWidget):
         
         """
 
-        # Having trouble getting these to stick using the stylesheet
+        # Layout margins have to be hardcoded
         self._layout_main.setSpacing(0)
         self._layout_main.setMargin(0)
         self._layout_collapse.setSpacing(5)
@@ -437,6 +449,7 @@ class BeanProjectWidget(QtW.QWidget):
         # ---------------------------------------------------
 
         self._btn_header.clicked.connect(self._rollout_handler)
+        self._btn_more.clicked.connect(self._more_handler)
 
         # ---------------------------------------------------
         #                    End of Init
@@ -461,12 +474,108 @@ class BeanProjectWidget(QtW.QWidget):
 
             # _log.info(output)
 
+    def _more_handler(self):
+        self._more_details_window = BPDetailsUI(self._project)
+
     def _update_details(self):
         self._li_start.set_value(time.strftime("%Y-%m-%d %H:%M", time.gmtime(self._project.time_start)))
         self._li_end.set_value(time.strftime("%Y-%m-%d %H:%M", time.gmtime(self._project.time_end)))
         self._li_jobs.set_value(self._project.job_count)
         self._li_hours.set_value(str(round(self._project.time_farm / 3600, 2)) + " hours")
         self._li_frame_time.set_value(str(round(self._project.time_avg / 60, 2)) + " minutes")
+
+
+class BPDetailsUI(QtW.QWidget):
+    """
+    A pop-up window used to display more detailed information about a project, such as
+    statistics for individual jobs, node performance.
+    """
+    # TODO: Figure out how to make this window a child of the main GUI so it doesn't keep the app alive
+
+    def __init__(self, project):
+        """
+        :type project: BeanProject
+        :param project: The BeanProject to break down
+        """
+        super().__init__(None)
+
+        self._project = project
+
+        self._name = self._project.name
+        self._layout_main = QtW.QVBoxLayout()
+        self.setLayout(self._layout_main)
+        self.setObjectName("ProjectDetailsMain")
+
+        # ---------------------------------------------------
+        #                 Widget Construction
+        # ---------------------------------------------------
+
+        self._tbl_jobs = QtW.QTableWidget()
+        self._tbl_jobs.setRowCount(self._project.job_count)
+        self._tbl_jobs.setColumnCount(6)
+
+        self._scroll_area = QtW.QScrollArea()
+
+        # ---------------------------------------------------
+        #                   Widget Layout
+        # ---------------------------------------------------
+
+        self._layout_main.addWidget(self._scroll_area)
+        self._scroll_area.setWidget(self._tbl_jobs)
+
+        # ---------------------------------------------------
+        #                  Widget Styling
+        # ---------------------------------------------------
+
+        delegate = DelegateAlignRight(self._tbl_jobs)
+        self._tbl_jobs.setItemDelegateForColumn(2, delegate)
+        self._tbl_jobs.setItemDelegateForColumn(3, delegate)
+        self._tbl_jobs.setItemDelegateForColumn(4, delegate)
+        self._tbl_jobs.setItemDelegateForColumn(5, delegate)
+
+        self._tbl_jobs.setHorizontalHeaderLabels(["Job Name", "Date", "Frames", "Avg Time", "Cost", "$/Frame"])
+        header = self._tbl_jobs.horizontalHeader()
+        header.setSectionResizeMode(0, QtW.QHeaderView.Stretch)
+        header.setSectionResizeMode(1, QtW.QHeaderView.ResizeToContents)
+        header.setSectionResizeMode(2, QtW.QHeaderView.ResizeToContents)
+        header.setSectionResizeMode(3, QtW.QHeaderView.ResizeToContents)
+        header.setSectionResizeMode(4, QtW.QHeaderView.ResizeToContents)
+        header.setSectionResizeMode(5, QtW.QHeaderView.ResizeToContents)
+
+        self._scroll_area.setWidgetResizable(True)
+        self._scroll_area.setMinimumSize(200, 150)
+
+        # ---------------------------------------------------
+        #                  Table Population
+        # ---------------------------------------------------
+
+        i = 0
+        self._tbl_jobs.setSortingEnabled(False)
+        jobs = self._project.jobs
+        for job in jobs:
+            job = jobs[job]
+            self._tbl_jobs.setItem(i, 0,
+                                   QtW.QTableWidgetItem(job.name))
+            self._tbl_jobs.setItem(i, 1,
+                                   QtW.QTableWidgetItem(time.strftime("%Y-%m-%d %H:%M", time.gmtime(job.submitted))))
+            self._tbl_jobs.setItem(i, 2,
+                                   QtW.QTableWidgetItem(str(job.frame_count)))
+            self._tbl_jobs.setItem(i, 3,
+                                   QtW.QTableWidgetItem("%.2f min" % (job.frame_time / 60.0)))
+            self._tbl_jobs.setItem(i, 4,
+                                   QtW.QTableWidgetItem("CALC COST"))
+            self._tbl_jobs.setItem(i, 5,
+                                   QtW.QTableWidgetItem("CALC COST"))
+
+            i += 1
+
+        self._tbl_jobs.setSortingEnabled(True)
+
+        self.setWindowTitle("%s Job Details" % self._name)
+        self.show()
+
+        # ---------------------------------------------------
+        #                    End of Init
 
 
 class LineItem(QtW.QWidget):
@@ -506,97 +615,6 @@ class LineItem(QtW.QWidget):
     def set_value(self, value):
         self.value = value
         self._lbl_value.setText(value)
-
-
-class BeanCounter(QObject):
-
-    def __init__(self, app):
-        super().__init__()
-
-        self._app = app
-        self._beancounter_ui = BeanCounterUI(self, app)
-        self._beancounter_ui.scan_dir.connect(self._scan_dir)
-
-        self._projects = {}
-
-        # ---------------------------------------------------
-        #                    Logger Setup
-        # ---------------------------------------------------
-
-        # Attach the console logger (DEV ONLY)
-        if not compiled:
-            _log_root.addHandler(bean_loggers.LogToConsole())
-
-        self._beancounter_ui.show()
-        # ---------------------------------------------------
-        #                     End of Init
-
-    # ---------------------------------------------------
-    #                   Methods / Slots
-    # ---------------------------------------------------
-
-    def _scan_dir(self, path):
-        """
-        :type path: Path
-        :param path: Path to the PulzeRepository directory to be scanned
-        """
-        pulze_dir = path
-        archive_dir = pulze_dir / r"jobs\archive"
-
-        scan_dir_start = time.perf_counter()
-
-        _log.info('Checking for jobs in "%s"...' % archive_dir)
-        jobs = self._collect_jobs(archive_dir)
-        _log.info("Found %d jobs" % len(jobs))
-
-        for job in jobs:
-            job = Bean(job)
-            try:
-                self._projects[job.proj].add_job(job)
-            except KeyError:
-                self._projects[job.proj] = BeanProject(name=job.proj)
-                self._projects[job.proj].add_job(job)
-
-        projects_log = "\nProjects:\n"
-        for project in self._projects:
-
-            self._beancounter_ui.add_proj(self._projects[project])
-
-            projects_log += "  - %s\n" % project
-
-        scan_dir_end = time.perf_counter()
-        _log.info("Found %d Projects" % len(self._projects.keys()))
-        _log.debug(projects_log)
-
-        _log.info("Done in %.2f seconds" % (scan_dir_end - scan_dir_start))
-
-    def _collect_jobs(self, tgt_dir):
-        """
-        Scans a directory and its subdirectories for Pulze Render Manager JSON files
-        :param tgt_dir:
-        :return: A List of Paths to the discovered jobs
-        """
-
-        jobs = []
-
-        with os.scandir(tgt_dir) as entries:
-            for entry in entries:
-
-                entry = Path(entry)
-                # _log.info('Checking "%s"...' % entry.name)
-
-                # Recurse into subdirectories
-                if entry.is_dir():
-                    jobs = jobs + self._collect_jobs(entry)
-
-                elif entry.suffix == ".json":
-                    jobs.append(entry)
-
-        return jobs
-
-    # ---------------------------------------------------
-    #                     Properties
-    # ---------------------------------------------------
 
 
 class BeanCounterUI(QtW.QMainWindow):
@@ -720,7 +738,7 @@ class BeanCounterUI(QtW.QMainWindow):
         """
         self.setStyleSheet(style)
 
-        # Having trouble getting these to work using the stylesheet
+        # Layout margins have to be hardcoded
         proj_scroll_layout2.setMargin(10)
         proj_scroll_layout2.setSpacing(10)
 
@@ -750,12 +768,103 @@ class BeanCounterUI(QtW.QMainWindow):
 
     @Slot(BeanProject)
     def add_proj(self, project):
-        new_proj = BeanProjectWidget(project)
+        new_proj = BPWidget(project)
         new_proj.setProperty("Title", "project")
         self._proj_scroll_layout.addWidget(new_proj)
 
     # ---------------------------------------------------
     #                Properties / Slots
+    # ---------------------------------------------------
+
+
+class BeanCounter(QObject):
+
+    def __init__(self, app):
+        super().__init__()
+
+        self._app = app
+        self._beancounter_ui = BeanCounterUI(self, app)
+        self._beancounter_ui.scan_dir.connect(self._scan_dir)
+
+        self._projects = {}
+
+        # ---------------------------------------------------
+        #                    Logger Setup
+        # ---------------------------------------------------
+
+        # Attach the console logger (DEV ONLY)
+        if not compiled:
+            _log_root.addHandler(bean_loggers.LogToConsole())
+
+        self._beancounter_ui.show()
+        # ---------------------------------------------------
+        #                     End of Init
+
+    # ---------------------------------------------------
+    #                   Methods / Slots
+    # ---------------------------------------------------
+
+    def _scan_dir(self, path):
+        """
+        :type path: Path
+        :param path: Path to the PulzeRepository directory to be scanned
+        """
+        pulze_dir = path
+        archive_dir = pulze_dir / r"jobs\archive"
+
+        scan_dir_start = time.perf_counter()
+
+        _log.info('Checking for jobs in "%s"...' % archive_dir)
+        jobs = self._collect_jobs(archive_dir)
+        _log.info("Found %d jobs" % len(jobs))
+
+        for job in jobs:
+            job = Bean(job)
+            try:
+                self._projects[job.proj].add_job(job)
+            except KeyError:
+                self._projects[job.proj] = BeanProject(name=job.proj)
+                self._projects[job.proj].add_job(job)
+
+        projects_log = "\nProjects:\n"
+        for project in self._projects:
+
+            self._beancounter_ui.add_proj(self._projects[project])
+
+            projects_log += "  - %s\n" % project
+
+        scan_dir_end = time.perf_counter()
+        _log.info("Found %d Projects" % len(self._projects.keys()))
+        _log.debug(projects_log)
+
+        _log.info("Done in %.2f seconds" % (scan_dir_end - scan_dir_start))
+
+    def _collect_jobs(self, tgt_dir):
+        """
+        Scans a directory and its subdirectories for Pulze Render Manager JSON files
+        :param tgt_dir:
+        :return: A List of Paths to the discovered jobs
+        """
+
+        jobs = []
+
+        with os.scandir(tgt_dir) as entries:
+            for entry in entries:
+
+                entry = Path(entry)
+                # _log.info('Checking "%s"...' % entry.name)
+
+                # Recurse into subdirectories
+                if entry.is_dir():
+                    jobs = jobs + self._collect_jobs(entry)
+
+                elif entry.suffix == ".json":
+                    jobs.append(entry)
+
+        return jobs
+
+    # ---------------------------------------------------
+    #                     Properties
     # ---------------------------------------------------
 
 
