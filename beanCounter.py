@@ -396,6 +396,8 @@ class BPWidget(QtW.QWidget):
     Works with a corresponding BeanProject to generate project reports, etc.
     """
 
+    merge_toggled = Signal(bool, BeanProject)
+
     def __init__(self, project, parent=None):
         """
         :type project: BeanProject
@@ -419,6 +421,8 @@ class BPWidget(QtW.QWidget):
 
         self._btn_header = QtW.QPushButton()
         self._btn_header.setObjectName("Header")
+        self._btn_merge = QtW.QPushButton("MRG")
+        self._btn_merge.setObjectName("Merge")
         self._lbl_name = QtW.QLabel(self._name)
         self._collapse_box = QtW.QWidget()
         self._collapse_box.setObjectName("Collapse")
@@ -429,8 +433,6 @@ class BPWidget(QtW.QWidget):
         self._li_jobs = LineItem("Jobs", str(self._project.job_count))
         self._li_hours = LineItem("Farm Time", str(round(self._project.time_farm / 3600, 2)) + " hours")
         self._li_frame_time = LineItem("Avg Frame Time", str(round(self._project.time_avg / 60, 2)) + " minutes")
-        self._btn_merge = QtW.QPushButton("MRG")
-        self._btn_merge.setObjectName("Merge")
         self._btn_more = QtW.QPushButton("More Info...")
 
         # ---------------------------------------------------
@@ -439,9 +441,9 @@ class BPWidget(QtW.QWidget):
 
         header_layout = QtW.QHBoxLayout()
         self._btn_header.setLayout(header_layout)
+        header_layout.addWidget(self._btn_merge)
         header_layout.addWidget(self._lbl_name)
         header_layout.addStretch()
-        header_layout.addWidget(self._btn_merge)
         self._layout_main.addWidget(self._btn_header)
         self._layout_main.addWidget(self._collapse_box)
 
@@ -504,7 +506,10 @@ class BPWidget(QtW.QWidget):
         self._layout_details.setSpacing(0)
         self._layout_details.setMargin(5)
 
+        # Buttons
         self._btn_merge.setFixedSize(30, 30)
+        self._btn_merge.setCheckable(True)
+        self._btn_merge.hide()
 
         self.setStyleSheet(style)
 
@@ -516,6 +521,7 @@ class BPWidget(QtW.QWidget):
 
         self._btn_header.clicked.connect(self._rollout_handler)
         self._btn_more.clicked.connect(self._more_handler)
+        self._btn_merge.toggled.connect(self._merge_btn_handler)
 
         # ---------------------------------------------------
         #                    End of Init
@@ -542,6 +548,19 @@ class BPWidget(QtW.QWidget):
 
     def _more_handler(self):
         self._more_details_window = BPDetailsUI(self._project)
+
+    @Slot(bool)
+    def set_merge_mode(self, state):
+        if state:
+            self._btn_merge.show()
+        else:
+            # Reset state when exiting Merge Mode
+            self._btn_merge.setChecked(False)
+            self.repaint()
+            self._btn_merge.hide()
+
+    def _merge_btn_handler(self):
+        self.merge_toggled.emit(self._btn_merge.isChecked(), self._project)
 
     def _update_details(self):
         self._li_start.set_value(time.strftime("%Y-%m-%d %H:%M", time.gmtime(self._project.time_start)))
@@ -681,14 +700,22 @@ class LineItem(QtW.QWidget):
         self._lbl_value.setText(value)
 
 
+# TODO: Spawn dialog when in Merge Mode to choose master project
 class BeanCounterUI(QtW.QMainWindow):
     """
     The main UI for BeanCounter
     """
 
     scan_dir = Signal(Path)
+    merge_mode = Signal(bool)
 
     def __init__(self, beancounter, app, parent=None):
+        """
+        :type beancounter: BeanCounter
+        :param beancounter: The BeanCounter instance that spawned this UI
+        :param app: The Qt App
+        :param parent: Qt Parent, typically None
+        """
         super().__init__(parent)
 
         self._beancounter = beancounter
@@ -726,7 +753,8 @@ class BeanCounterUI(QtW.QMainWindow):
         self._proj_scroll_widget.setObjectName("scrollWidget")
         self._proj_scroll_layout = QtW.QVBoxLayout()
 
-        self._btn_count = QtW.QPushButton("Count Beans")
+        self._btn_merge = QtW.QPushButton("Merge Projects...")
+        self._btn_count = QtW.QPushButton("Count Beans ->")
 
         # ---------------------------------------------------
         #                   Widget Layout
@@ -766,12 +794,12 @@ class BeanCounterUI(QtW.QMainWindow):
         layout.addLayout(proj_layout)
         # layout.addStretch()
 
-        # Run Layout
-        run_layout = QtW.QHBoxLayout()
-        run_layout.addStretch()
-        run_layout.addWidget(self._btn_count)
-        run_layout.addStretch()
-        layout.addLayout(run_layout)
+        # Projects Controls
+        proj_controls_layout = QtW.QHBoxLayout()
+        proj_controls_layout.addWidget(self._btn_merge)
+        proj_controls_layout.addStretch()
+        proj_controls_layout.addWidget(self._btn_count)
+        layout.addLayout(proj_controls_layout)
 
         # Status Layout
         layout.addWidget(self._status_bar)
@@ -782,8 +810,6 @@ class BeanCounterUI(QtW.QMainWindow):
 
         # Window Setup
         self.setWindowTitle("Bean Counter - v%s" % version)
-
-        self._btn_count.setDisabled(True)
 
         # Main Style Sheet
         style = """
@@ -819,6 +845,8 @@ class BeanCounterUI(QtW.QMainWindow):
         # Layout margins have to be hardcoded
         proj_scroll_layout2.setMargin(10)
         proj_scroll_layout2.setSpacing(10)
+        self._proj_scroll.setWidgetResizable(True)
+        self._proj_scroll.setMinimumSize(200, 150)
 
         # Directories
         self._le_path_archive.setReadOnly(True)
@@ -828,16 +856,19 @@ class BeanCounterUI(QtW.QMainWindow):
         self._le_path_db.setText("Path/To/BeanCounter/Database.xml")
         self._le_path_db.setCursorPosition(0)
 
-        self._proj_scroll.setWidgetResizable(True)
-        self._proj_scroll.setMinimumSize(200, 150)
+        # Buttons
+        self._btn_count.setDisabled(True)
+        self._btn_merge.setCheckable(True)
 
-        self.resize(0, 0)
+        # Resize window to default
+        self.resize(300, 400)
 
         # ---------------------------------------------------
         #                 Widget Connections
         # ---------------------------------------------------
 
         self._btn_scan.pressed.connect(self.scan_dir_handler)
+        self._btn_merge.toggled.connect(self.merge_mode_handler)
 
         # ---------------------------------------------------
         #                     End of Init
@@ -852,10 +883,18 @@ class BeanCounterUI(QtW.QMainWindow):
         # self._proj_scrollarea.show()
         self.scan_dir.emit(Path(r"D:\Josh\Documents\_BDF\Dev\python\beanCounter\testDir\PulzeRepository"))
 
+    def merge_mode_handler(self):
+        self.merge_mode.emit(self._btn_merge.isChecked())
+
     @Slot(BeanProject)
     def add_proj(self, project):
         new_proj = BPWidget(project)
         new_proj.setProperty("Title", "project")
+
+        # Merge Mode connections
+        self.merge_mode.connect(new_proj.set_merge_mode)
+        new_proj.merge_toggled.connect(self._beancounter.merge_queuer)
+
         self._proj_scroll_layout.addWidget(new_proj)
 
     @Slot(str)
@@ -886,6 +925,8 @@ class BeanCounter(QObject):
         self.status_major.connect(self._beancounter_ui.status_major)
         self.status_minor.connect(self._beancounter_ui.status_minor)
         self.add_proj.connect(self._beancounter_ui.add_proj)
+
+        self._merge_queue = {}
 
         self._projects = {}
 
@@ -978,6 +1019,26 @@ class BeanCounter(QObject):
                     jobs.append(entry)
 
         return jobs
+
+    @Slot(bool, BeanProject)
+    def merge_queuer(self, state, project):
+        """
+        Adds and Removes projects from the merge queue
+        :type state: bool
+        :param state: If True, add the project to the merge queue.  Otherwise remove it.
+        :type project: BeanProject
+        :param project: The project to add/remove
+        """
+
+        if state:
+            self._merge_queue[project.name] = project
+            # _log.debug("Added %s to the Merge Queue %s" % (project.name, self._merge_queue.keys()))
+        else:
+            try:
+                del(self._merge_queue[project.name])
+                # _log.debug("Removed %s from the Merge Queue %s" % (project.name, self._merge_queue.keys()))
+            except KeyError:
+                _log.warning("Tried to remove %s from Merge Queue, but it wasn't there!" % project.name)
 
     # ---------------------------------------------------
     #                     Properties
