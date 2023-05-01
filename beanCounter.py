@@ -196,6 +196,8 @@ class BeanProject:
         :type name: String
         :param name: The project name from Pulze
         """
+        self.widget = None
+
         self.name = name
         self.description = None
         self._jobs = {}
@@ -321,7 +323,7 @@ class BeanProjectWidget(QtW.QWidget):
     Works with a corresponding BeanProject to generate project reports, etc.
     """
 
-    merge_toggled = Signal(BeanProject, bool)
+    merge_pressed = Signal(BeanProject)
 
     def __init__(self, project, parent=None):
         """
@@ -346,19 +348,28 @@ class BeanProjectWidget(QtW.QWidget):
 
         self._btn_header = QtW.QPushButton()
         self._btn_header.setObjectName("Header")
-        self._btn_merge = QtW.QPushButton("MRG")
-        self._btn_merge.setObjectName("Merge")
         self._lbl_name = QtW.QLabel(self._name)
+
+        # Options Menu
+        self._btn_options = QtW.QToolButton()
+        self._menu_options = QtW.QMenu()
+        self._opt_node_details = self._menu_options.addAction("Node Details")
+        self._opt_job_details = self._menu_options.addAction("Job Details")
+        self._opt_merge = self._menu_options.addAction("Merge Project...")
+        self._btn_options.setMenu(self._menu_options)
+
+        # Rollout
         self._collapse_box = QtW.QWidget()
         self._collapse_box.setObjectName("Collapse")
         self._details_box = QtW.QWidget()
         self._details_box.setObjectName("Details")
+
+        # Rollout Contents
         self._li_start = LineItem("Started", time.strftime("%Y-%m-%d %H:%M", time.gmtime(self._project.time_start)))
         self._li_end = LineItem("Ended", time.strftime("%Y-%m-%d %H:%M", time.gmtime(self._project.time_end)))
         self._li_jobs = LineItem("Jobs", str(self._project.job_count))
         self._li_hours = LineItem("Farm Time", str(round(self._project.time_farm / 3600, 2)) + " hours")
         self._li_frame_time = LineItem("Avg Frame Time", str(round(self._project.time_avg / 60, 2)) + " minutes")
-        self._btn_more = QtW.QPushButton("More Info...")
 
         # ---------------------------------------------------
         #                   Widget Layout
@@ -368,7 +379,7 @@ class BeanProjectWidget(QtW.QWidget):
         self._btn_header.setLayout(header_layout)
         header_layout.addWidget(self._lbl_name)
         header_layout.addStretch()
-        header_layout.addWidget(self._btn_merge)
+        header_layout.addWidget(self._btn_options)
         self._layout_main.addWidget(self._btn_header)
         self._layout_main.addWidget(self._collapse_box)
 
@@ -382,11 +393,6 @@ class BeanProjectWidget(QtW.QWidget):
         self._details_box.setLayout(self._layout_details)
         self._collapse_box.setLayout(self._layout_collapse)
         self._layout_collapse.addWidget(self._details_box)
-
-        layout_options = QtW.QHBoxLayout()
-        layout_options.addStretch()
-        layout_options.addWidget(self._btn_more)
-        self._layout_collapse.addLayout(layout_options)
 
         # ---------------------------------------------------
         #                   Widget Styling
@@ -420,6 +426,10 @@ class BeanProjectWidget(QtW.QWidget):
             #Details {
                 background-color: #EFEFEF;
             }
+            
+            QToolButton::menu-indicator {
+                image: none;
+            }
         
         """
 
@@ -432,8 +442,10 @@ class BeanProjectWidget(QtW.QWidget):
         self._layout_details.setMargin(5)
 
         # Buttons
-        self._btn_merge.setFixedSize(30, 30)
-        self._btn_merge.setCheckable(True)
+        self._btn_options.setFixedSize(30, 30)
+        self._btn_options.setText("...")
+        self._btn_options.setPopupMode(QtW.QToolButton.InstantPopup)
+        self._btn_options.setArrowType(Qt.NoArrow)
 
         self.setStyleSheet(style)
 
@@ -444,8 +456,11 @@ class BeanProjectWidget(QtW.QWidget):
         # ---------------------------------------------------
 
         self._btn_header.clicked.connect(self._rollout_handler)
-        self._btn_more.clicked.connect(self._more_handler)
-        self._btn_merge.clicked.connect(self._merge_btn_handler)
+        self._opt_job_details.triggered.connect(self._job_details_handler)
+        self._opt_node_details.triggered.connect(self._node_details_handler)
+        self._opt_merge.triggered.connect(self._merge_handler)
+
+        self._project.widget = self
 
         # ---------------------------------------------------
         #                    End of Init
@@ -460,16 +475,20 @@ class BeanProjectWidget(QtW.QWidget):
             self._collapse_box.show()
             self._expanded = True
 
-    def _more_handler(self):
+    def _job_details_handler(self):
         self._more_details_window = BCDetailsUI(self._project)
 
-    def _merge_btn_handler(self):
-        self.merge_toggled.emit(self._project, self._btn_merge.isChecked())
+    def _node_details_handler(self):
+        _log.debug("Node Details for %s" % self._name)
+
+    def _merge_handler(self):
+        _log.debug("Merge %s" % self._name)
+        self.merge_pressed.emit(self._project)
 
     def update_details(self):
         self._li_start.set_value(time.strftime("%Y-%m-%d %H:%M", time.gmtime(self._project.time_start)))
         self._li_end.set_value(time.strftime("%Y-%m-%d %H:%M", time.gmtime(self._project.time_end)))
-        self._li_jobs.set_value(self._project.job_count)
+        self._li_jobs.set_value(str(self._project.job_count))
         self._li_hours.set_value(str(round(self._project.time_farm / 3600, 2)) + " hours")
         self._li_frame_time.set_value(str(round(self._project.time_avg / 60, 2)) + " minutes")
 
@@ -608,18 +627,49 @@ class BCMergeDialog(QtW.QDialog):
     Dialog window for merging multiple projects into one, for organization.
     """
 
-    def __init__(self, parent=None):
+    def __init__(self, proj_main, proj_list, parent=None):
+        """
+        :type proj_main: BeanProject, str
+        :param proj_main: The project which initiated the merge, either a BeanProject or its name as a string.
+        Will be excluded from the selection list.
+        :type proj_list: list[BeanProject], list[str]
+        :param proj_list: A list of projects to offer as options, either as BeanProjects or strings.
+        :param parent:
+        """
+
         super().__init__(parent)
         self.setWindowFlags(self.windowFlags()
                             & ~Qt.WindowContextHelpButtonHint)
 
         self._selection = None
+        self._mode = None
+
+        if isinstance(proj_main, BeanProject):
+            self._proj_main = proj_main.name
+        elif type(proj_main) is str:
+            self._proj_main = proj_main
+        else:
+            raise TypeError("Was expecting a string or BeanProject, got %s" % type(proj_main))
+
+        self._proj_list = []
+        for item in proj_list:
+            if isinstance(item, BeanProject):
+                if item.name == self._proj_main:
+                    continue
+                self._proj_list.append(item.name)
+            elif type(item) is str:
+                if item == self._proj_main:
+                    continue
+                self._proj_list.append(item)
+            else:
+                raise TypeError("Was expecting a string or BeanProject, got %s" % type(proj_main))
 
         # ---------------------------------------------------
         #                 Widget Construction
         # ---------------------------------------------------
 
         self._list_widget = QtW.QListWidget()
+        self._list_widget.addItems(self._proj_list)
         self._btn_merge = QtW.QPushButton("Merge Into Selection")
         self._btn_cancel = QtW.QPushButton("Cancel")
 
@@ -658,13 +708,13 @@ class BCMergeDialog(QtW.QDialog):
         except IndexError:
             _log.warning("You must select a project to merge into!")
 
-    def add_proj(self, project_name):
-        item = QtW.QListWidgetItem(project_name)
-        self._list_widget.addItem(item)
-
     @property
     def selection(self):
         return self._selection
+
+    @property
+    def mode(self):
+        return self._mode
 
 
 class BeanCounterUI(QtW.QMainWindow):
@@ -718,7 +768,6 @@ class BeanCounterUI(QtW.QMainWindow):
         self._proj_scroll_widget.setObjectName("scrollWidget")
         self._proj_scroll_layout = QtW.QVBoxLayout()
 
-        self._btn_merge = QtW.QPushButton("Merge Selected Projects...")
         self._btn_count = QtW.QPushButton("Count Beans ->")
 
         # ---------------------------------------------------
@@ -758,7 +807,6 @@ class BeanCounterUI(QtW.QMainWindow):
 
         # Projects Controls
         proj_controls_layout = QtW.QHBoxLayout()
-        proj_controls_layout.addWidget(self._btn_merge)
         proj_controls_layout.addStretch()
         proj_controls_layout.addWidget(self._btn_count)
         layout.addLayout(proj_controls_layout)
@@ -813,7 +861,6 @@ class BeanCounterUI(QtW.QMainWindow):
         self._le_path_db.setCursorPosition(0)
 
         # Buttons
-        self._btn_merge.setDisabled(True)
 
         # Resize window to default
         self.resize(300, 400)
@@ -823,8 +870,6 @@ class BeanCounterUI(QtW.QMainWindow):
         # ---------------------------------------------------
 
         self._btn_scan.pressed.connect(self.scan_dir_handler)
-        self._beancounter.merge_disabled.connect(self._btn_merge.setDisabled)
-        self._btn_merge.pressed.connect(self._merge_projects_handler)
         self._btn_count.pressed.connect(self._list_ui_projects)
 
         # ---------------------------------------------------
@@ -844,27 +889,30 @@ class BeanCounterUI(QtW.QMainWindow):
     def add_proj(self, project):
         new_proj = BeanProjectWidget(project)
         new_proj.setProperty("Title", "project")
-
-        new_proj.merge_toggled.connect(self._beancounter.update_merge_queue)
+        new_proj.merge_pressed.connect(self.open_merge_dialog)
 
         self._proj_scroll_layout.addWidget(new_proj)
 
     @Slot(BeanProject)
     def remove_proj(self, project):
-        project.deleteLater()
+        project.widget.deleteLater()
 
-    def _merge_projects_handler(self):
-        merge_queue = self._beancounter.merge_queue
-        merge_dialog = BCMergeDialog()
+    @Slot()
+    def sort_proj_list(self):
+        """
+        Re-sorts the project list alphabetically
+        :return: None
+        """
+        projects_list = self._beancounter.projects
+        projects_keys = list(projects_list.keys())
+        projects_keys.sort()
 
-        for proj in merge_queue.keys():
-            merge_dialog.add_proj(proj)
+        # Clear the project layout
+        for i in range(self._proj_scroll_layout.count() - 1):
+            self._proj_scroll_layout.takeAt(0)
 
-        dialog_return = merge_dialog.exec_()
-        if dialog_return:
-            _log.debug("%s Selected" % merge_dialog.selection)
-        else:
-            _log.debug("Merge Canceled")
+        for proj in projects_keys:
+            self._proj_scroll_layout.addWidget(projects_list[proj].widget)
 
     def _list_ui_projects(self):
         count = self._proj_scroll_layout.count()
@@ -873,6 +921,18 @@ class BeanCounterUI(QtW.QMainWindow):
             widgets.append(self._proj_scroll_layout.itemAt(i))
         _log.debug("UI has %d project widgets \n %s" % (count, widgets))
 
+    @Slot(BeanProject)
+    def open_merge_dialog(self, proj_main):
+        """
+        :type proj_main: BeanProject
+        :param proj_main: The Project which initiated the merge
+        """
+        merge_dialog = BCMergeDialog(proj_main, self._beancounter.projects.values(), parent=self)
+
+        dialog_return = merge_dialog.exec_()
+        if dialog_return:
+            merge_selection = merge_dialog.selection
+            self._beancounter.merge_projects(proj_main.name, merge_selection)
 
     @Slot(str)
     def status_minor(self, text):
@@ -892,7 +952,7 @@ class BeanCounter(QObject):
     status_major = Signal(str)
     status_minor = Signal(str)
     add_proj = Signal(BeanProject)
-    merge_disabled = Signal(bool)
+    sort_proj_list = Signal()
 
     def __init__(self, app):
         super().__init__()
@@ -917,9 +977,9 @@ class BeanCounter(QObject):
         self.status_major.connect(self._beancounter_ui.status_major)
         self.status_minor.connect(self._beancounter_ui.status_minor)
         self.add_proj.connect(self._beancounter_ui.add_proj)
+        self.sort_proj_list.connect(self._beancounter_ui.sort_proj_list)
 
         self._projects = {}
-        self._merge_queue = {}
 
         self._beancounter_ui.show()
         # ---------------------------------------------------
@@ -948,6 +1008,7 @@ class BeanCounter(QObject):
         """
         pulze_dir = path
         archive_dir = pulze_dir / r"jobs\archive"
+        self._projects = {}
 
         scan_dir_start = time.perf_counter()
 
@@ -966,8 +1027,10 @@ class BeanCounter(QObject):
                 self.status_minor.emit("Added %s" % job.proj)
 
         projects_log = "\nProjects:\n"
-        for project in self._projects:
 
+        proj_keys = list(self._projects.keys())
+        proj_keys.sort()
+        for project in proj_keys:
             self.add_proj.emit(self._projects[project])
 
             projects_log += "  - %s\n" % project
@@ -978,6 +1041,8 @@ class BeanCounter(QObject):
 
         _log.info("Done in %.2f seconds" % (scan_dir_end - scan_dir_start))
         self.status_minor.emit("Found %d Projects in %.2f seconds" % (len(self._projects.keys()), scan_dir_end - scan_dir_start))
+
+        # self.sort_proj_list.emit()  # Redundant, since we are sorting the list before adding any projects to the UI
 
     def _collect_jobs(self, tgt_dir):
         """
@@ -1003,71 +1068,49 @@ class BeanCounter(QObject):
 
         return jobs
 
-    @Slot(BeanProject, bool)
-    def update_merge_queue(self, project, state):
-        """
-        Takes the given project and either adds or removes it from the merge queue, depending on state
-        :type project: BeanProject
-        :param project: The Project in question
-        :type state: bool
-        :param state: If True, add to the queue.  If False, remove.
-        """
-
-        if state:
-            self._merge_queue[project.name] = project
-            _log.debug("Added %s to the merge queue %s" % (project.name, self._merge_queue.keys()))
-        else:
-            try:
-                del(self._merge_queue[project.name])
-                _log.debug("Removed %s from the merge queue %s" % (project.name, self._merge_queue.keys()))
-            except KeyError:
-                _log.error("Tried to remove %s from the Merge Queue, but it wasn't there!" % project.name)
-
-        if len(self._merge_queue) > 1:
-            self.merge_disabled.emit(False)
-        else:
-            self.merge_disabled.emit(True)
-
-    @Slot(str, list)
-    def merge_projects(self, proj_main, proj_list):
+    def merge_projects(self, proj_main, proj_list, mode=0):
         """
         :type proj_main: str
-        :param proj_main: The name of the Project to merge into
-        :type proj_list: List
-        :param proj_list: The names of Projects being merged
+        :param proj_main: The name of the Project that initiated the merge
+        :type proj_list: list or str
+        :param proj_list: The names of Projects selected for merging
+        :type mode: int 0-1
+        :param mode: 0 = Merge proj_main into the selected project, 1 = Merge the selected project(s) into proj_main
         """
 
-        # self.name = name
-        # self.description = None
-        # self._jobs = {}
-        # self._job_count = 0
-        # self._time_start = None
-        # self._time_end = None
-        # self._time_farm = 0
-        # self._time_avg = 0
+        if mode == 0:
+            merge_target = proj_list
+            merge_list = proj_main
+        else:
+            merge_target = proj_main
+            merge_list = proj_list
 
         # Convert name of project to actual BeanProject
-        proj_main = self._projects[proj_main]
+        merge_target = self._projects[merge_target]
+        # If we get passed a single project instead of a list, just stuff it in one
+        if type(merge_list) is str:
+            merge_list = [merge_list]
 
-        for proj_name in proj_list:
-
+        for proj_name in merge_list:
             # Convert name of project to actual BeanProject
             proj = self._projects[proj_name]
             for job in proj.jobs:
-                proj_main.add_job(proj.get_job(job))
+                merge_target.add_job(proj.get_job(job))
 
+            # Remove the merged project from memory / UI
             self._beancounter_ui.remove_proj(proj)
             del(self._projects[proj.name])
 
-        proj_main.update_stats()
+        merge_target.update_stats()
+        merge_target.widget.update_details()
 
     # ---------------------------------------------------
     #                     Properties
     # ---------------------------------------------------
 
     @property
-    def merge_queue(self):
-        return self._merge_queue
+    def projects(self):
+        return self._projects
 
 
 def main():
