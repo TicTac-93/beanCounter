@@ -25,7 +25,7 @@ from beanFormatting import *
 
 # PySide2
 import PySide2.QtWidgets as QtW
-from PySide2.QtCore import Qt, QObject, Slot, Signal
+from PySide2.QtCore import Qt, QObject, Slot, Signal, QModelIndex
 
 # Misc
 # from memory_profiler import profile
@@ -33,6 +33,7 @@ from sys import argv, exit
 from pathlib import Path
 import threading
 import logging
+import socket
 import time
 import json
 import sys
@@ -56,6 +57,22 @@ _log_root.addHandler(bean_loggers.NullHandler())
 _log.info('Bean Logger reporting for duty')
 
 version = "DEV" if not compiled else "1.0"
+
+
+def ms_to_seconds(value):
+    """
+    Converts milliseconds to whole seconds, min 1
+    :type value: int
+    :return type: int
+    """
+
+    if type(value) is not int:
+        raise TypeError()
+
+    if len(str(value)) > 3:
+        return int(str(value)[:-3])
+    else:
+        return 1
 
 
 class Bean:
@@ -95,6 +112,10 @@ class Bean:
     # ---------------------------------------------------
     #                    Properties
     # ---------------------------------------------------
+    @property
+    def job_path(self):
+        return self._job_path
+
     @property
     def job_id(self):
         return self._job_id
@@ -148,19 +169,11 @@ class Bean:
         :param data: The render time in seconds or the job's JSON data
         """
         if isinstance(data, int):
-            rendertime = data
+            self._render_time = data
         elif isinstance(data, dict):
-            # Pulze stores times in ms, so we'll drop the last 3 digits
-            # If there are only 3 digits... well, round up to 1
+            # Pulze stores time data in ms, so we'll need to convert it
             frametime_raw = data["statistic"]["calc_job_work_time"]
-            if len(str(frametime_raw)) > 3:
-                frametime = int(str(frametime_raw)[:-3])
-            else:
-                frametime = 1
-
-            rendertime = frametime * self.frame_count
-
-        self._render_time = rendertime
+            self._render_time = ms_to_seconds(frametime_raw) * self.frame_count
 
     @property
     def frame_time(self):
@@ -169,21 +182,15 @@ class Bean:
     @frame_time.setter
     def frame_time(self, data):
         """
-        :type data: int, dict
+        :type data: int or dict
         :param data: The avg frame time in seconds or the job's JSON data
         """
         if isinstance(data, int):
-            frametime = data
+            self._frame_time_avg = data
         elif isinstance(data, dict):
-            # Pulze stores times in ms, so we'll drop the last 3 digits
-            # If there are only 3 digits... well, round up to 1
+            # Pulze stores times in ms, so we'll need to convert it
             frametime_raw = data["statistic"]["calc_job_work_time"]
-            if len(str(frametime_raw)) > 3:
-                frametime = int(str(frametime_raw)[:-3])
-            else:
-                frametime = 1
-
-        self._frame_time_avg = frametime
+            self._frame_time_avg = ms_to_seconds(frametime_raw)
 
 
 class BeanProject:
@@ -476,10 +483,10 @@ class BeanProjectWidget(QtW.QWidget):
             self._expanded = True
 
     def _job_details_handler(self):
-        self._more_details_window = BCDetailsUI(self._project)
+        self._more_details_window = BCProjectDetailsUI(self._project)
 
     def _node_details_handler(self):
-        _log.debug("Node Details for %s" % self._name)
+        self._node_details_window = BCNodeDetailsUI(self._project)
 
     def _merge_handler(self):
         _log.debug("Merge %s" % self._name)
@@ -532,7 +539,7 @@ class LineItem(QtW.QWidget):
         self._lbl_value.setText(value)
 
 
-class BCDetailsUI(QtW.QWidget):
+class BCProjectDetailsUI(QtW.QWidget):
     """
     A pop-up window used to display more detailed information about a project, such as
     statistics for individual jobs, node performance.
@@ -620,6 +627,251 @@ class BCDetailsUI(QtW.QWidget):
 
         # ---------------------------------------------------
         #                    End of Init
+
+
+class BCNodeDetailsUI(QtW.QWidget):
+    """
+    A pop-up window used to display more detailed information about node performance, either across
+    a project or a specific job.
+    """
+
+    ip_resolved = Signal(int, int, str)
+
+    def __init__(self, dataset):
+        """
+        :type dataset: Bean or BeanProject
+        :param dataset: The job or project to break down
+        """
+        super().__init__(None)
+
+        self._dataset = dataset
+        self._node_stats = {}
+
+        if isinstance(dataset, BeanProject):
+            for job in dataset.jobs:
+                job_node_stats = self._process_job(dataset.jobs[job])
+                for node in job_node_stats:
+                    # If we don't already have an entry for this node, just copy all of its data over
+                    if node not in self._node_stats.keys():
+                        self._node_stats[node] = job_node_stats[node]
+                    else:
+                        # Otherwise, increment everything
+                        self._node_stats[node]["frame_count"] += job_node_stats[node]["frame_count"]
+                        self._node_stats[node]["frames"].extend(job_node_stats[node]["frames"])
+                        self._node_stats[node]["time_total"] += job_node_stats[node]["time_total"]
+
+        elif isinstance(dataset, Bean):
+            self._node_stats = self._process_job(self._dataset)
+        else:
+            raise TypeError("Expected either a Bean or BeanProject, got %s" % type(dataset))
+
+        self._layout_main = QtW.QVBoxLayout()
+        self.setLayout(self._layout_main)
+        self.setObjectName("ProjectDetailsMain")
+
+        # ---------------------------------------------------
+        #                 Widget Construction
+        # ---------------------------------------------------
+
+        self._tbl_nodes = QtW.QTableWidget()
+        self._tbl_nodes.setRowCount(len(self._node_stats))
+        self._tbl_nodes.setColumnCount(5)
+
+        # ---------------------------------------------------
+        #                   Widget Layout
+        # ---------------------------------------------------
+
+        self._layout_main.addWidget(self._tbl_nodes)
+
+        # ---------------------------------------------------
+        #                  Widget Styling
+        # ---------------------------------------------------
+
+        # Cell text alignment
+        delegate = DelegateAlignRight(self._tbl_nodes)
+        self._tbl_nodes.setItemDelegateForColumn(1, delegate)
+        self._tbl_nodes.setItemDelegateForColumn(2, delegate)
+        self._tbl_nodes.setItemDelegateForColumn(3, delegate)
+        self._tbl_nodes.setItemDelegateForColumn(4, delegate)
+
+        # Column titles and sizing
+        self._tbl_nodes.setHorizontalHeaderLabels(["Node", "Frames", "Avg Time", "Cost", "$/Frame"])
+        header = self._tbl_nodes.horizontalHeader()
+        header.setSectionResizeMode(0, QtW.QHeaderView.Stretch)
+        header.setSectionResizeMode(1, QtW.QHeaderView.ResizeToContents)
+        header.setSectionResizeMode(2, QtW.QHeaderView.ResizeToContents)
+        header.setSectionResizeMode(3, QtW.QHeaderView.ResizeToContents)
+        header.setSectionResizeMode(4, QtW.QHeaderView.ResizeToContents)
+
+        self._tbl_nodes.setMinimumSize(500, 250)
+
+        # ---------------------------------------------------
+        #                    Connections
+        # ---------------------------------------------------
+
+        self.ip_resolved.connect(self.update_cell)
+
+        # ---------------------------------------------------
+        #                  Table Population
+        # ---------------------------------------------------
+
+        i = 0
+        self._tbl_nodes.setSortingEnabled(False)
+
+        for node in self._node_stats:
+            node_stats = self._node_stats[node]
+            self._tbl_nodes.setItem(i, 0,
+                                    QtW.QTableWidgetItem(node))
+            self._tbl_nodes.setItem(i, 1,
+                                    BeanTableFrameItem(str(node_stats["frame_count"])))
+            self._tbl_nodes.setItem(i, 2,
+                                    BeanTableFrameTimeItem("%.2f min" % (node_stats["time_total"] / node_stats["frame_count"] / 60.0)))
+            self._tbl_nodes.setItem(i, 3,
+                                    QtW.QTableWidgetItem("CALC COST"))
+            self._tbl_nodes.setItem(i, 4,
+                                    QtW.QTableWidgetItem("CALC COST"))
+
+            i += 1
+
+        self._tbl_nodes.setSortingEnabled(True)
+
+        self.setWindowTitle("%s Node Details" % self._dataset.name)
+        self.show()
+
+        # Start trying to resolve IP addresses into names
+        i = 0
+        for node in self._node_stats:
+            thread_name = "RESOLVE_IP_%s" % node
+            thread = threading.Thread(target=self._resolve_node_name, args=(node, i, 0), name=thread_name)
+            thread.daemon = True
+            thread.start()
+
+            i += 1
+
+        # ---------------------------------------------------
+        #                    End of Init
+
+    @staticmethod
+    def _process_job(job):
+        """
+        Goes over every task within a job, collecting data on frame times and which node was assigned
+        :type job: Path or Bean
+        :param job: A Path to the job's json file, or a Bean.
+        :return type: dict
+        :return: A Dictionary containing all tasks and stats grouped by node
+        """
+
+        # TODO: Handle cases where the job's data has been moved to cold storage
+
+        tasks = []
+        tasks_sorted = {}
+
+        if isinstance(job, Bean):
+            job_path = job.job_path
+        elif isinstance(job, Path):
+            job_path = job
+        else:
+            raise TypeError("Expected a Bean or Path, got %s" % (type(job)))
+
+        # Read tasks (frames) out of the json file
+        with open(job_path, "r") as file:
+            data = json.load(file)
+            for task in data["tasks"]:
+                tasks.append(task)
+
+        for task in tasks:
+            # First things first, skip if the task is not marked as finished
+            if task["finished"] is False:
+                _log.debug("JOB %s / TASK %s | Not marked as finished, skipping" % (data["id"], task["id"]))
+                continue
+            # Pulze stores this as a list, but only ever seems to have one entry...
+            try:
+                task_ip = task["history"][0]
+            except IndexError:
+                # ... Unless they never finished rendering.
+                _log.debug("JOB %s / TASK %s | No node associated, skipping" % (data["id"], task["id"]))
+                continue
+
+            # The "end" entry is the total time for the frame in ms, including any file load or updating
+            # We could use "work" instead to get the render time, specifically
+            task_time = ms_to_seconds(task["time"]["end"])
+
+            # This could be a single int, a "," separated string of numbers, or a "-" separated range.
+            # Or a combination, probably.
+            task_frames = task["setup"]["frame"]
+            if type(task_frames) is int:
+                task_frames = [task_frames]
+            elif type(task_frames) is str:
+                try:
+                    task_frames = [int(n) for n in task_frames.split(",")]
+                    _log.debug("JOB %s / TASK %s | Nth-Frame range" % (data["id"], task["id"]))
+
+                except ValueError:
+                    # Assume we're dealing with "-" frame-ranges, eg "1-50,60-100"
+                    _log.debug("JOB %s / TASK %s | Attempting to parse frame range %s" % (data["id"], task["id"], task_frames))
+                    frame_ranges = task_frames.split(",")
+                    task_frames = []
+                    for x in frame_ranges:
+                        x_range = x.split("-")
+                        for i in range(int(x_range[0]), int(x_range[1]) + 1):
+                            task_frames.append(i)
+
+                    _log.debug("JOB %s / TASK %s | x-y frame range" % (data["id"], task["id"]))
+
+                except Exception as e:
+                    _log.exception("JOB %s / TASK %s | Could not parse frame range %s, skipping" % (data["id"], task["id"], task_frames), e)
+                    continue
+
+            else:
+                raise TypeError("Trying to parse frame numbers from Pulze, expected str or int, got %s" % type(task_frames))
+
+            if task_ip not in tasks_sorted.keys():
+                tasks_sorted[task_ip] = {"frame_count": 0,
+                                         "frames": [],
+                                         "time_total": 0}
+
+            tasks_sorted[task_ip]["frames"].extend(task_frames)
+            tasks_sorted[task_ip]["frame_count"] += len(task_frames)
+            tasks_sorted[task_ip]["time_total"] += task_time
+
+        return tasks_sorted
+
+    def resolve_node_name(self, ip, row, column):
+        """
+        Runs _resolve_node_name() in a thread
+        :type ip: str
+        :param ip: IP Address
+        :type row: int
+        :type column: int
+        """
+
+        thread_name = "RESOLVE_IP_%s" % ip
+        thread = threading.Thread(target=self._resolve_node_name, args=(ip, row, column), name=thread_name)
+        thread.daemon = True
+        thread.start()
+
+    def _resolve_node_name(self, ip, row, column):
+        """
+        Tries to resolve a given IP address to a hostname, then updates the table at (row, column)
+        :type ip: str
+        :param ip: IP Address
+        :type row: int
+        :type column: int
+        """
+        try:
+            hostname = socket.gethostbyaddr(ip)
+            _log.debug("Resolved %s into %s" % (ip, hostname))
+        except socket.herror:
+            _log.warning("Unable to resolve %s" % ip)
+            return
+
+        self.ip_resolved.emit(row, column, hostname[0])
+
+    @Slot(int, int, str)
+    def update_cell(self, row, column, value):
+        cell = self._tbl_nodes.item(row, column)
+        _log.debug("Setting %d %d (%s) to %s" % (row, column, cell.text(), value))
+        cell.setText(value)
 
 
 class BCMergeDialog(QtW.QDialog):
