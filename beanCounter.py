@@ -539,6 +539,7 @@ class LineItem(QtW.QWidget):
         self._lbl_value.setText(value)
 
 
+# TODO: Made cells read-only for both detail views
 class BCProjectDetailsUI(QtW.QWidget):
     """
     A pop-up window used to display more detailed information about a project, such as
@@ -999,20 +1000,30 @@ class BeanCounterUI(QtW.QMainWindow):
         self._status_major = QtW.QLabel()
 
         # Path Selection
-        self._btn_browse_repo = QtW.QPushButton("Browse...")
-        self._lbl_archive = QtW.QLabel("Pulze Job Archive:")
+        lbl_archive = QtW.QLabel("Pulze Job Archive:")
         self._le_path_archive = QtW.QLineEdit()
         self._le_path_archive.setObjectName("ReadOnly")
-        self._lbl_db = QtW.QLabel("BeanCounter Database:")
+        lbl_db = QtW.QLabel("BeanCounter Database:")
         self._le_path_db = QtW.QLineEdit()
         self._le_path_db.setObjectName("ReadOnly")
 
-        self._btn_scan = QtW.QPushButton("Scan Pulze Jobs")
-        self._btn_scan.setObjectName("scanBtn")
+        # Navigation
+        self._tab_widget = QtW.QTabWidget()
+        self._page_scan_jobs = QtW.QWidget()
+        self._page_database = QtW.QWidget()
+        self._page_settings = QtW.QWidget()
+        self._tab_widget.addTab(self._page_scan_jobs, "Scan New Jobs")
+        self._tab_widget.addTab(self._page_database, "Archived Stats")
+        self._tab_widget.addTab(self._page_settings, "Settings")
+        self._tab_widget.setObjectName("navMain")
+        self._page_scan_jobs.setObjectName("Page")
+        self._page_database.setObjectName("Page")
+        self._page_settings.setObjectName("Page")
 
         # Projects
-        self._lbl_projects = QtW.QLabel("Projects:")
-        self._lbl_projects.setObjectName("projectLabel")
+        # ---------------------------------------------------
+        self._btn_scan = QtW.QPushButton("Scan Pulze Jobs")
+        self._btn_scan.setObjectName("scanBtn")
 
         # Project Scroll Area
         self._proj_scroll = QtW.QScrollArea()
@@ -1021,6 +1032,22 @@ class BeanCounterUI(QtW.QMainWindow):
         self._proj_scroll_layout = QtW.QVBoxLayout()
 
         self._btn_count = QtW.QPushButton("Count Beans ->")
+
+        # Settings
+        # ---------------------------------------------------
+        lbl_settings_paths = QtW.QLabel("Paths")
+        lbl_settings_paths.setObjectName("h1")
+        lbl_setting_pulze = QtW.QLabel("Pulze Repository:")
+        self._le_setting_pulze = QtW.QLineEdit()
+        self._btn_browse_pulze = QtW.QPushButton("Browse...")
+        lbl_setting_db = QtW.QLabel("BeanCounter Database:")
+        self._le_setting_db = QtW.QLineEdit()
+        self._btn_browse_db = QtW.QPushButton("Browse...")
+        lbl_settings_power = QtW.QLabel("Power Consumption")
+        lbl_settings_power.setObjectName("h1")
+        lbl_power_avg = QtW.QLabel("Avg Power Draw:")
+        self._le_power_avg = QtW.QLineEdit()
+        lbl_watts_1 = QtW.QLabel("Watts")
 
         # ---------------------------------------------------
         #                   Widget Layout
@@ -1031,40 +1058,57 @@ class BeanCounterUI(QtW.QMainWindow):
         layout.setObjectName("mainLayout")
         self._status_bar.addWidget(self._status_major)
 
-        # Path Layout
         archive_layout = QtW.QHBoxLayout()
-        archive_layout.addWidget(self._lbl_archive)
+        archive_layout.addWidget(lbl_archive)
         archive_layout.addWidget(self._le_path_archive)
         db_layout = QtW.QHBoxLayout()
-        db_layout.addWidget(self._lbl_db)
+        db_layout.addWidget(lbl_db)
         db_layout.addWidget(self._le_path_db)
         layout.addLayout(archive_layout)
         layout.addLayout(db_layout)
-        layout.addWidget(self._btn_scan)
+
+        layout.addWidget(self._tab_widget)
+        layout.addWidget(self._status_bar)
 
         # Projects Layout
+        # ---------------------------------------------------
         proj_layout = QtW.QVBoxLayout()
-        proj_layout.addWidget(self._lbl_projects)
 
-        # Projects Scroll
         # Use outer layout so we can add a stretch after our project list contents
         proj_scroll_wrapper = QtW.QVBoxLayout()
         self._proj_scroll_widget.setLayout(proj_scroll_wrapper)
+        proj_scroll_wrapper.addWidget(self._btn_scan)
         proj_scroll_wrapper.addLayout(self._proj_scroll_layout)
         proj_scroll_wrapper.addStretch()
         self._proj_scroll.setWidget(self._proj_scroll_widget)
 
         proj_layout.addWidget(self._proj_scroll)
-        layout.addLayout(proj_layout)
+        self._page_scan_jobs.setLayout(proj_layout)
 
         # Projects Controls
-        proj_controls_layout = QtW.QHBoxLayout()
-        proj_controls_layout.addStretch()
-        proj_controls_layout.addWidget(self._btn_count)
-        layout.addLayout(proj_controls_layout)
+        # proj_controls_layout = QtW.QHBoxLayout()
+        # proj_controls_layout.addStretch()
+        # proj_controls_layout.addWidget(self._btn_count)
+        # layout.addLayout(proj_controls_layout)
 
-        # Status Layout
-        layout.addWidget(self._status_bar)
+        # Settings Layout
+        # ---------------------------------------------------
+        settings_layout = QtW.QVBoxLayout()
+        settings_layout.addWidget(lbl_settings_paths)
+        settings_layout.addLayout(self._layout_horizontal(lbl_setting_pulze,
+                                                          self._le_setting_pulze,
+                                                          self._btn_browse_pulze))
+        settings_layout.addLayout(self._layout_horizontal(lbl_setting_db,
+                                                          self._le_setting_db,
+                                                          self._btn_browse_db))
+        settings_layout.addWidget(lbl_settings_power)
+        settings_layout.addLayout(self._layout_horizontal(lbl_power_avg,
+                                                          self._le_power_avg,
+                                                          lbl_watts_1,
+                                                          stretch=1))
+
+        settings_layout.addStretch()
+        self._page_settings.setLayout(settings_layout)
 
         # ---------------------------------------------------
         #                   Widget Styling
@@ -1084,25 +1128,59 @@ class BeanCounterUI(QtW.QMainWindow):
                 margin: 10px;
             }
 
+            #h1 {
+                font: 14px;
+            }
+
             #ReadOnly {
                 background: rgba(0,0,0,0);
                 border: none;
                 color: #111111;
                 text-align: left;
             }
-
-            #projectLabel {
-                font: 14px;
+            
+            QTabWidget #Page {
+            }
+            
+            QTabWidget::pane {
+                border: 1px solid #CCCCCC;
+                background: #EFEFEF;
+            }
+            
+            QTabWidget::tab-bar {
+                bottom: -1px;
+            }
+            
+            QTabBar::tab {
+                border: 1px solid #CCCCCC;
+                padding: 3px;
+                padding-left: 7px;
+                padding-right: 7px;
+                margin-left: -1px;
+                
+                vertical-align: top;
+            }
+            
+            QTabBar::tab:first {
+                margin-left: 0px;
+            }
+            
+            QTabBar::tab:selected {
+                background: #EFEFEF;
+                border-bottom: 0px;
+            }
+            
+            QTabBar::tab:!selected {
+                background: #DDDDDD;
+                margin-top: 5px;
+            }
+            
+            QScrollArea {
+                border: 0px;
             }
 
         """
         self.setStyleSheet(style)
-
-        # Layout margins have to be hardcoded
-        proj_scroll_wrapper.setMargin(10)
-        proj_scroll_wrapper.setSpacing(10)
-        self._proj_scroll.setWidgetResizable(True)
-        self._proj_scroll.setMinimumSize(200, 150)
 
         # Directories
         self._le_path_archive.setReadOnly(True)
@@ -1112,7 +1190,20 @@ class BeanCounterUI(QtW.QMainWindow):
         self._le_path_db.setText("Path/To/BeanCounter/Database.xml")
         self._le_path_db.setCursorPosition(0)
 
-        # Buttons
+        # Projects Styling
+        # ---------------------------------------------------
+
+        # Layout margins have to be hardcoded
+        proj_layout.setMargin(0)
+        proj_scroll_wrapper.setMargin(10)
+        proj_scroll_wrapper.setSpacing(10)
+        self._proj_scroll.setWidgetResizable(True)
+        self._proj_scroll.setMinimumSize(200, 150)
+
+        # Settings Styling
+        # ---------------------------------------------------
+
+        self._le_power_avg.setFixedWidth(50)
 
         # Resize window to default
         self.resize(300, 400)
@@ -1131,9 +1222,35 @@ class BeanCounterUI(QtW.QMainWindow):
     #                   Methods / Slots
     # ---------------------------------------------------
 
+    @staticmethod
+    def _layout_horizontal(*args, stretch=0):
+        """
+        :type stretch: int
+        :param stretch: 0: None. 1: Stretch at beginning. 2: Stretch at end. 3: Stretches between all itemes.
+        :type args: QtW.QWidget or QtW.QLayout
+        :param args: Items to be added to the horizontal layout
+        :return: QtW.QHorizontalLayout
+        """
+        layout = QtW.QHBoxLayout()
+        if stretch == 1:
+            layout.addStretch()
+
+        for item in args:
+            if stretch == 3 and layout.count() != 0:
+                layout.addStretch()
+            if isinstance(item, QtW.QWidget):
+                layout.addWidget(item)
+            else:
+                layout.addLayout(item)
+
+        if stretch == 2:
+            layout.addStretch()
+
+        return layout
+
     def scan_dir_handler(self):
         self._btn_scan.setDisabled(True)
-        # self._btn_scan.hide()
+        self._btn_scan.hide()
         # self._proj_scrollarea.show()
         self.scan_dir.emit(Path(r"D:\Josh\Documents\_BDF\Dev\python\beanCounter\testDir\PulzeRepository"))
 
