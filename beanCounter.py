@@ -31,6 +31,7 @@ from PySide2.QtCore import Qt, QObject, Slot, Signal, QModelIndex
 # from memory_profiler import profile
 from sys import argv, exit
 from pathlib import Path
+import clipboard
 import threading
 import logging
 import socket
@@ -75,13 +76,11 @@ def ms_to_seconds(value):
         return 1
 
 
+# So far, we've seen jobs w/ aggregate statistics all saved as zero
 class Bean:
     """
     Stores Pulze job information that we care about
     """
-
-    # TODO: Detect when job statistics are corrupt and re-calculate
-    # So far, we've seen jobs w/ aggregate statistics all saved as zero
 
     def __init__(self, job):
         """
@@ -105,7 +104,7 @@ class Bean:
             self.proj = data["metadata"]["project"]["number"]
             self.submitted = data["time"]["submited"]
             self.completed = data["time"]["end"]
-            self._frame_count = data["statistic"]["t_completed"]
+            self.frame_count = data
             self.render_time = data
             self.frame_time = data
 
@@ -158,6 +157,23 @@ class Bean:
     def frame_count(self):
         return self._frame_count
 
+    @frame_count.setter
+    def frame_count(self, data):
+        if isinstance(data, int):
+            self._frame_count = data
+        elif isinstance(data, dict):
+            frames_completed = data["statistic"]["t_completed"]
+            if frames_completed == 0:
+                _log.debug("Frame count for %s is 0, re-checking..." % self.name)
+                for task in data["tasks"]:
+                    if task["finished"] is False:
+                        continue
+                    task_frames = str(task["progress"]["packed"]["completed"]).split(",")
+                    frames_completed += len(task_frames)
+                _log.debug("Counted %d complete frames" % frames_completed)
+
+            self._frame_count = frames_completed
+
     @property
     def render_time(self):
         return self._render_time
@@ -172,8 +188,17 @@ class Bean:
             self._render_time = data
         elif isinstance(data, dict):
             # Pulze stores time data in ms, so we'll need to convert it
-            frametime_raw = data["statistic"]["calc_job_work_time"]
-            self._render_time = ms_to_seconds(frametime_raw) * self.frame_count
+            frametime_raw = data["statistic"]["calc_frame_delta_time"]
+
+            # A common bug seems to be that aggregated stats like this are zeroed -- may need to calc manually
+            if frametime_raw == 0:
+                _log.debug("Statistics for %s corrupted, recalculating total render time..." % self.name)
+                frametime_calculated = 0
+                for task in data["tasks"]:
+                    frametime_calculated += task["time"]["end"]
+                self._render_time = ms_to_seconds(frametime_calculated)
+            else:
+                self._render_time = ms_to_seconds(frametime_raw) * self.frame_count
 
     @property
     def frame_time(self):
@@ -189,8 +214,25 @@ class Bean:
             self._frame_time_avg = data
         elif isinstance(data, dict):
             # Pulze stores times in ms, so we'll need to convert it
-            frametime_raw = data["statistic"]["calc_job_work_time"]
-            self._frame_time_avg = ms_to_seconds(frametime_raw)
+            frametime_raw = data["statistic"]["calc_frame_delta_time"]
+
+            # A common bug seems to be that aggregated stats like this are zeroed -- may need to calc manually
+            if frametime_raw == 0:
+                _log.debug("Statistics for %s corrupted, recalculating avg frame time..." % self.name)
+                frametime_calculated = 0
+                valid_frames = 0
+                for task in data["tasks"]:
+                    task_frametime = task["time"]["end"]
+                    frametime_calculated += task_frametime
+                    if task_frametime > 0:
+                        valid_frames += 1
+
+                if valid_frames > 0:
+                    self._frame_time_avg = ms_to_seconds(int(frametime_calculated / valid_frames))
+                else:
+                    self._frame_time_avg = 0
+            else:
+                self._frame_time_avg = ms_to_seconds(frametime_raw)
 
 
 class BeanProject:
@@ -539,7 +581,7 @@ class LineItem(QtW.QWidget):
         self._lbl_value.setText(value)
 
 
-# TODO: Made cells read-only for both detail views
+# TODO: Add config for node IP mapping, node power draw, and earliest date to consider these valid.  Fall back to avg power draw before that date.
 class BCProjectDetailsUI(QtW.QWidget):
     """
     A pop-up window used to display more detailed information about a project, such as
@@ -601,13 +643,15 @@ class BCProjectDetailsUI(QtW.QWidget):
         #                  Table Population
         # ---------------------------------------------------
 
-        i = 0
+        # Disable sorting so we don't screw anything up (or lag the program)
         self._tbl_jobs.setSortingEnabled(False)
+
+        i = 0
         jobs = self._project.jobs
         for job in jobs:
             job = jobs[job]
             self._tbl_jobs.setItem(i, 0,
-                                   QtW.QTableWidgetItem(job.name))
+                                   BeanTableNameItem(job.name, job.job_id))
             self._tbl_jobs.setItem(i, 1,
                                    BeanTableDateItem(time.strftime("%Y-%m-%d %H:%M", time.gmtime(job.submitted))))
             self._tbl_jobs.setItem(i, 2,
@@ -615,19 +659,36 @@ class BCProjectDetailsUI(QtW.QWidget):
             self._tbl_jobs.setItem(i, 3,
                                    BeanTableFrameTimeItem("%.2f min" % (job.frame_time / 60.0)))
             self._tbl_jobs.setItem(i, 4,
-                                   QtW.QTableWidgetItem("CALC COST"))
+                                   BeanTableCostItem("CALC COST"))
             self._tbl_jobs.setItem(i, 5,
-                                   QtW.QTableWidgetItem("CALC COST"))
+                                   BeanTableCostItem("CALC COST"))
 
             i += 1
 
+        # Now we can screw everything up by sorting it
+        self._tbl_jobs.sortItems(1, Qt.SortOrder.AscendingOrder)
         self._tbl_jobs.setSortingEnabled(True)
+
+        # ---------------------------------------------------
+        #                 Widget Connections
+        # ---------------------------------------------------
+
+        self._tbl_jobs.cellClicked.connect(self._cell_clicked_handler)
 
         self.setWindowTitle("%s Job Details" % self._name)
         self.show()
 
         # ---------------------------------------------------
         #                    End of Init
+
+    @Slot(int, int)
+    def _cell_clicked_handler(self, row, column):
+        cell = self._tbl_jobs.item(row, column)
+
+        try:
+            cell.clicked()
+        except AttributeError:
+            return
 
 
 class BCNodeDetailsUI(QtW.QWidget):
@@ -636,7 +697,7 @@ class BCNodeDetailsUI(QtW.QWidget):
     a project or a specific job.
     """
 
-    ip_resolved = Signal(int, int, str)
+    ip_resolved = Signal(QtW.QTableWidgetItem, str)
 
     def __init__(self, dataset):
         """
@@ -716,38 +777,44 @@ class BCNodeDetailsUI(QtW.QWidget):
         #                  Table Population
         # ---------------------------------------------------
 
-        i = 0
+        # Disable sorting so that we don't screw anything up (or lag the program)
         self._tbl_nodes.setSortingEnabled(False)
 
+        i = 0
+        self._node_ips = []
         for node in self._node_stats:
             node_stats = self._node_stats[node]
             self._tbl_nodes.setItem(i, 0,
-                                    QtW.QTableWidgetItem(node))
+                                    BeanTableNameItem(node))
             self._tbl_nodes.setItem(i, 1,
                                     BeanTableFrameItem(str(node_stats["frame_count"])))
             self._tbl_nodes.setItem(i, 2,
                                     BeanTableFrameTimeItem("%.2f min" % (node_stats["time_total"] / node_stats["frame_count"] / 60.0)))
             self._tbl_nodes.setItem(i, 3,
-                                    QtW.QTableWidgetItem("CALC COST"))
+                                    BeanTableCostItem("CALC COST"))
             self._tbl_nodes.setItem(i, 4,
-                                    QtW.QTableWidgetItem("CALC COST"))
+                                    BeanTableCostItem("CALC COST"))
 
+            self._node_ips.append(self._tbl_nodes.item(i, 0))
             i += 1
-
-        self._tbl_nodes.setSortingEnabled(True)
-
-        self.setWindowTitle("%s Node Details" % self._dataset.name)
-        self.show()
 
         # Start trying to resolve IP addresses into names
         i = 0
-        for node in self._node_stats:
-            thread_name = "RESOLVE_IP_%s" % node
-            thread = threading.Thread(target=self._resolve_node_name, args=(node, i, 0), name=thread_name)
+        for node in self._node_ips:
+            thread_name = "RESOLVE_IP_%s" % node.value
+            ip = node.value
+            thread = threading.Thread(target=self._resolve_node_name, args=(ip, node), name=thread_name)
             thread.daemon = True
             thread.start()
 
             i += 1
+
+        # Now we can screw everything up by sorting the table
+        self._tbl_nodes.sortItems(0, Qt.SortOrder.AscendingOrder)
+        self._tbl_nodes.setSortingEnabled(True)
+
+        self.setWindowTitle("%s Node Details" % self._dataset.name)
+        self.show()
 
         # ---------------------------------------------------
         #                    End of Init
@@ -837,27 +904,12 @@ class BCNodeDetailsUI(QtW.QWidget):
 
         return tasks_sorted
 
-    def resolve_node_name(self, ip, row, column):
+    def _resolve_node_name(self, ip, item):
         """
-        Runs _resolve_node_name() in a thread
+        Tries to resolve a given IP address to a hostname, then updates the table widget
         :type ip: str
         :param ip: IP Address
-        :type row: int
-        :type column: int
-        """
-
-        thread_name = "RESOLVE_IP_%s" % ip
-        thread = threading.Thread(target=self._resolve_node_name, args=(ip, row, column), name=thread_name)
-        thread.daemon = True
-        thread.start()
-
-    def _resolve_node_name(self, ip, row, column):
-        """
-        Tries to resolve a given IP address to a hostname, then updates the table at (row, column)
-        :type ip: str
-        :param ip: IP Address
-        :type row: int
-        :type column: int
+        :type item: QTableWidgetItem
         """
         try:
             hostname = socket.gethostbyaddr(ip)
@@ -866,13 +918,12 @@ class BCNodeDetailsUI(QtW.QWidget):
             _log.warning("Unable to resolve %s" % ip)
             return
 
-        self.ip_resolved.emit(row, column, hostname[0])
+        self.ip_resolved.emit(item, hostname[0])
 
-    @Slot(int, int, str)
-    def update_cell(self, row, column, value):
-        cell = self._tbl_nodes.item(row, column)
-        _log.debug("Setting %d %d (%s) to %s" % (row, column, cell.text(), value))
-        cell.setText(value)
+    @Slot(QtW.QTableWidgetItem, str)
+    def update_cell(self, item, value):
+        _log.debug("Updating cell (%d, %d) -- [%s] to [%s]" % (item.row(), item.column(), item.text(), value))
+        item.setText(value)
 
 
 class BCMergeDialog(QtW.QDialog):
@@ -893,6 +944,7 @@ class BCMergeDialog(QtW.QDialog):
         super().__init__(parent)
         self.setWindowFlags(self.windowFlags()
                             & ~Qt.WindowContextHelpButtonHint)
+        self.setWindowTitle("Merge Projects")
 
         self._selection = None
         self._mode = None
@@ -970,6 +1022,7 @@ class BCMergeDialog(QtW.QDialog):
         return self._mode
 
 
+# TODO: Set up structure for adding nodes to power consumption config
 class BeanCounterUI(QtW.QMainWindow):
     """
     The main UI for BeanCounter
@@ -1000,9 +1053,9 @@ class BeanCounterUI(QtW.QMainWindow):
         self._status_major = QtW.QLabel()
 
         # Path Selection
-        lbl_archive = QtW.QLabel("Pulze Job Archive:")
-        self._le_path_archive = QtW.QLineEdit()
-        self._le_path_archive.setObjectName("ReadOnly")
+        lbl_archive = QtW.QLabel("Pulze Repo:")
+        self._le_path_pulze = QtW.QLineEdit()
+        self._le_path_pulze.setObjectName("ReadOnly")
         lbl_db = QtW.QLabel("BeanCounter Database:")
         self._le_path_db = QtW.QLineEdit()
         self._le_path_db.setObjectName("ReadOnly")
@@ -1028,8 +1081,6 @@ class BeanCounterUI(QtW.QMainWindow):
         # Project Scroll Area
         self._proj_scroll = QtW.QScrollArea()
         self._proj_scroll_widget = QtW.QWidget()
-        self._proj_scroll_widget.setObjectName("scrollWidget")
-        self._proj_scroll_layout = QtW.QVBoxLayout()
 
         self._btn_count = QtW.QPushButton("Count Beans ->")
 
@@ -1045,9 +1096,12 @@ class BeanCounterUI(QtW.QMainWindow):
         self._btn_browse_db = QtW.QPushButton("Browse...")
         lbl_settings_power = QtW.QLabel("Power Consumption")
         lbl_settings_power.setObjectName("h1")
+        self._power_scroll = QtW.QScrollArea()
+        self._power_scroll_widget = QtW.QWidget()
         lbl_power_avg = QtW.QLabel("Avg Power Draw:")
         self._le_power_avg = QtW.QLineEdit()
         lbl_watts_1 = QtW.QLabel("Watts")
+        self._btn_add_node_power = QtW.QPushButton("+")
 
         # ---------------------------------------------------
         #                   Widget Layout
@@ -1060,7 +1114,7 @@ class BeanCounterUI(QtW.QMainWindow):
 
         archive_layout = QtW.QHBoxLayout()
         archive_layout.addWidget(lbl_archive)
-        archive_layout.addWidget(self._le_path_archive)
+        archive_layout.addWidget(self._le_path_pulze)
         db_layout = QtW.QHBoxLayout()
         db_layout.addWidget(lbl_db)
         db_layout.addWidget(self._le_path_db)
@@ -1077,6 +1131,7 @@ class BeanCounterUI(QtW.QMainWindow):
         # Use outer layout so we can add a stretch after our project list contents
         proj_scroll_wrapper = QtW.QVBoxLayout()
         self._proj_scroll_widget.setLayout(proj_scroll_wrapper)
+        self._proj_scroll_layout = QtW.QVBoxLayout()
         proj_scroll_wrapper.addWidget(self._btn_scan)
         proj_scroll_wrapper.addLayout(self._proj_scroll_layout)
         proj_scroll_wrapper.addStretch()
@@ -1102,10 +1157,22 @@ class BeanCounterUI(QtW.QMainWindow):
                                                           self._le_setting_db,
                                                           self._btn_browse_db))
         settings_layout.addWidget(lbl_settings_power)
-        settings_layout.addLayout(self._layout_horizontal(lbl_power_avg,
-                                                          self._le_power_avg,
-                                                          lbl_watts_1,
-                                                          stretch=1))
+
+        # Power Consumption ScrollArea
+        power_scroll_wrapper = QtW.QVBoxLayout()
+        self._power_scroll_widget.setLayout(power_scroll_wrapper)
+        self._power_scroll_layout = QtW.QVBoxLayout()
+        power_scroll_wrapper.addLayout(self._power_scroll_layout)
+        power_scroll_wrapper.addLayout(self._layout_horizontal(self._btn_add_node_power,
+                                                               stretch=1))
+        power_scroll_wrapper.addStretch()
+        self._power_scroll.setWidget(self._power_scroll_widget)
+        settings_layout.addWidget(self._power_scroll)
+
+        self._power_scroll_layout.addLayout(self._layout_horizontal(lbl_power_avg,
+                                                                    self._le_power_avg,
+                                                                    lbl_watts_1,
+                                                                    stretch=1))
 
         settings_layout.addStretch()
         self._page_settings.setLayout(settings_layout)
@@ -1183,9 +1250,9 @@ class BeanCounterUI(QtW.QMainWindow):
         self.setStyleSheet(style)
 
         # Directories
-        self._le_path_archive.setReadOnly(True)
-        self._le_path_archive.setText("Path/To/Pulze/Repository")
-        self._le_path_archive.setCursorPosition(0)
+        self._le_path_pulze.setReadOnly(True)
+        self._le_path_pulze.setText("Path/To/Pulze/Repository")
+        self._le_path_pulze.setCursorPosition(0)
         self._le_path_db.setReadOnly(True)
         self._le_path_db.setText("Path/To/BeanCounter/Database.xml")
         self._le_path_db.setCursorPosition(0)
@@ -1204,6 +1271,15 @@ class BeanCounterUI(QtW.QMainWindow):
         # ---------------------------------------------------
 
         self._le_power_avg.setFixedWidth(50)
+        self._le_setting_pulze.setReadOnly(True)
+        self._le_setting_db.setReadOnly(True)
+
+        # Layout margins have to be hardcoded
+        power_scroll_wrapper.setMargin(10)
+        power_scroll_wrapper.setSpacing(10)
+        self._power_scroll.setWidgetResizable(True)
+        self._power_scroll.setMinimumSize(200, 150)
+        self._btn_add_node_power.setFixedSize(30, 30)
 
         # Resize window to default
         self.resize(300, 400)
@@ -1212,8 +1288,11 @@ class BeanCounterUI(QtW.QMainWindow):
         #                 Widget Connections
         # ---------------------------------------------------
 
-        self._btn_scan.pressed.connect(self.scan_dir_handler)
+        self._btn_scan.pressed.connect(self._scan_dir_handler)
         self._btn_count.pressed.connect(self._list_ui_projects)
+
+        self._btn_browse_pulze.pressed.connect(self._browse_pulze_handler)
+        self._btn_browse_db.pressed.connect(self._browse_db_handler)
 
         # ---------------------------------------------------
         #                     End of Init
@@ -1248,11 +1327,13 @@ class BeanCounterUI(QtW.QMainWindow):
 
         return layout
 
-    def scan_dir_handler(self):
-        self._btn_scan.setDisabled(True)
-        self._btn_scan.hide()
-        # self._proj_scrollarea.show()
-        self.scan_dir.emit(Path(r"D:\Josh\Documents\_BDF\Dev\python\beanCounter\testDir\PulzeRepository"))
+    @Slot(str)
+    def status_minor(self, text):
+        self._status_bar.showMessage(text)
+
+    @Slot(str)
+    def status_major(self, text):
+        self._status_major.setText(text)
 
     @Slot(BeanProject)
     def add_proj(self, project):
@@ -1283,13 +1364,6 @@ class BeanCounterUI(QtW.QMainWindow):
         for proj in projects_keys:
             self._proj_scroll_layout.addWidget(projects_list[proj].widget)
 
-    def _list_ui_projects(self):
-        count = self._proj_scroll_layout.count()
-        widgets = []
-        for i in range(count-1):
-            widgets.append(self._proj_scroll_layout.itemAt(i))
-        _log.debug("UI has %d project widgets \n %s" % (count, widgets))
-
     @Slot(BeanProject)
     def open_merge_dialog(self, proj_main):
         """
@@ -1303,13 +1377,101 @@ class BeanCounterUI(QtW.QMainWindow):
             merge_selection = merge_dialog.selection
             self._beancounter.merge_projects(proj_main.name, merge_selection)
 
-    @Slot(str)
-    def status_minor(self, text):
-        self._status_bar.showMessage(text)
+    def open_file_browser(self, dir_mode=False, message=None, current_path=None, sel_filter=None):
+        """
+        Opens a file/folder browser, returning the user's selection or None if canceled.
+        :param dir_mode: When True, open a directory browser instead of a file browser.
+        :type dir_mode: Bool
+        :param message: Optional message to display in the dialog window.
+        :type message: String
+        :param current_path: Optional working directory to start the browser in.
+        :type current_path: Path
+        :param sel_filter: Optional filter to apply to the file browser, eg "Images (*.png *.xpm *.jpg);;Text files (*.txt);;XML files (*.xml)"
+        :type sel_filter: String
+        :return: The selection as a Path, or None.
+        """
 
-    @Slot(str)
-    def status_major(self, text):
-        self._status_major.setText(text)
+        if current_path is None:
+            current_path = ""
+        else:
+            current_path = current_path.absolute()
+
+        if message is None:
+            if dir_mode:
+                message = "Select a Directory"
+            else:
+                message = "Select a File"
+
+        if sel_filter is None:
+            sel_filter = ""
+
+        # Switch between browsing for Files and Directories
+        if dir_mode:
+            selection = Path(QtW.QFileDialog.getExistingDirectory(self, message, current_path))
+        else:
+            selection = Path(QtW.QFileDialog.getSaveFileName(self, message, current_path, filter=sel_filter)[0])
+
+        # QFileDialog will return an empty path if canceled.  We want to return None instead.
+        if selection == Path(""):
+            return None
+        else:
+            return selection
+
+    def update_pulze_path(self, pulze_path):
+        """
+        Updates UI elements displaying the current Pulze Repository path
+        :param pulze_path: A Path pointing to the current Pulze Repository
+        :type pulze_path: Path
+        """
+        path_string = str(pulze_path)
+        self._le_path_pulze.setText(path_string)
+        self._le_setting_pulze.setText(path_string)
+
+    def update_database_path(self, db_path):
+        """
+        Updates UI elements displaying the current Pulze Repository path
+        :param db_path: A Path pointing to the current BeanCounter Database
+        :type db_path: Path
+        """
+        path_string = str(db_path)
+        self._le_path_db.setText(path_string)
+        self._le_setting_db.setText(path_string)
+
+    def _scan_dir_handler(self):
+        self._btn_scan.setDisabled(True)
+        self._btn_scan.hide()
+        # self._proj_scrollarea.show()
+        self.scan_dir.emit(Path(r"D:\Josh\Documents\_BDF\Dev\python\beanCounter\testDir\PulzeRepository"))
+
+    def _list_ui_projects(self):
+        count = self._proj_scroll_layout.count()
+        widgets = []
+        for i in range(count-1):
+            widgets.append(self._proj_scroll_layout.itemAt(i))
+        _log.debug("UI has %d project widgets \n %s" % (count, widgets))
+
+    def _browse_pulze_handler(self):
+        pulze_path = self.open_file_browser(dir_mode=True, message="Select Pulze Repository")
+
+        if pulze_path is None:
+            return
+
+        self._beancounter._pulze_repo = pulze_path
+        self.update_pulze_path(pulze_path)
+        _log.info("Pulze Repository set to %s" % pulze_path.absolute())
+
+    def _browse_db_handler(self):
+        db_path = self.open_file_browser(message="Select existing BeanCounter database, or create a new one", sel_filter="BeanCounter Database (*.xml)")
+
+        if db_path is None:
+            return
+
+        if db_path.suffix != ".xml":
+            db_path = db_path.with_suffix(db_path.suffix + ".xml")
+
+        self._beancounter._database_path = db_path
+        self.update_database_path(db_path)
+        _log.info("BeanCounter Database set to %s" % db_path.absolute())
 
     # ---------------------------------------------------
     #                Properties / Slots
@@ -1349,6 +1511,9 @@ class BeanCounter(QObject):
         self.sort_proj_list.connect(self._beancounter_ui.sort_proj_list)
 
         self._projects = {}
+        self._pulze_repo = None
+        self._database_path = None
+        self._database = None
 
         self._beancounter_ui.show()
         # ---------------------------------------------------
