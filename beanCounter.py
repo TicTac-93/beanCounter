@@ -28,6 +28,7 @@ import PySide2.QtWidgets as QtW
 from PySide2.QtCore import Qt, QObject, Slot, Signal, QModelIndex
 
 # Misc
+import xml.etree.ElementTree as _ETree
 # from memory_profiler import profile
 from sys import argv, exit
 from pathlib import Path
@@ -76,19 +77,21 @@ def ms_to_seconds(value):
         return 1
 
 
-# So far, we've seen jobs w/ aggregate statistics all saved as zero
 class Bean:
     """
     Stores Pulze job information that we care about
     """
 
-    def __init__(self, job):
+    def __init__(self, job, node_configs):
         """
         :type job: Path
         :param job: Path to a Pulze Job JSON file
+        :type node_configs: dict
+        :param node_configs: Dictionary containing node config files, using their valid_on date as keys
         """
 
         self._job_path = job
+        self._node_config = None
         self._job_id = None
         self._name = None
         self.proj = None
@@ -108,9 +111,24 @@ class Bean:
             self.render_time = data
             self.frame_time = data
 
+        # TODO: Handle cases where no valid config exists?
+        # Pick the newest, valid node config
+        job_date = time.strftime("%Y%m%d", self.completed)
+        config_dates = list(node_configs.keys())
+        config_dates.sort(reverse=True)
+        for valid_on in config_dates:
+            if valid_on < job_date:
+                self._node_config = node_configs[valid_on]
+                break
+
     # ---------------------------------------------------
     #                    Properties
     # ---------------------------------------------------
+
+    @property
+    def node_config(self):
+        return self._node_config
+
     @property
     def job_path(self):
         return self._job_path
@@ -798,17 +816,6 @@ class BCNodeDetailsUI(QtW.QWidget):
             self._node_ips.append(self._tbl_nodes.item(i, 0))
             i += 1
 
-        # Start trying to resolve IP addresses into names
-        i = 0
-        for node in self._node_ips:
-            thread_name = "RESOLVE_IP_%s" % node.value
-            ip = node.value
-            thread = threading.Thread(target=self._resolve_node_name, args=(ip, node), name=thread_name)
-            thread.daemon = True
-            thread.start()
-
-            i += 1
-
         # Now we can screw everything up by sorting the table
         self._tbl_nodes.sortItems(0, Qt.SortOrder.AscendingOrder)
         self._tbl_nodes.setSortingEnabled(True)
@@ -826,7 +833,7 @@ class BCNodeDetailsUI(QtW.QWidget):
         :type job: Path or Bean
         :param job: A Path to the job's json file, or a Bean.
         :return type: dict
-        :return: A Dictionary containing all tasks and stats grouped by node
+        :return: A Dictionary containing all tasks and stats grouped by node ip, or name if available
         """
 
         # TODO: Handle cases where the job's data has been moved to cold storage
@@ -1515,6 +1522,10 @@ class BeanCounter(QObject):
         self._database_path = None
         self._database = None
 
+        self._default_wattage = 200
+        self._config_nodes = {}
+        self._load_node_config()
+
         self._beancounter_ui.show()
         # ---------------------------------------------------
         #                     End of Init
@@ -1552,7 +1563,7 @@ class BeanCounter(QObject):
         _log.info("Found %d jobs" % len(jobs))
 
         for job in jobs:
-            job = Bean(job)
+            job = Bean(job, self._config_nodes)
             try:
                 self._projects[job.proj].add_job(job)
             except KeyError:
@@ -1637,6 +1648,216 @@ class BeanCounter(QObject):
 
         merge_target.update_stats()
         merge_target.widget.update_details()
+
+    # Saving / Loading
+
+    def _save_to_xml(self, save_default=False):
+        """
+        This updates the internal node list and then saves it in an XML file.
+        :param save_default: When True, save as the 'default' (backup) config
+        :return: Writes XML file at %LocalAppData%/BDF/Pumpkin
+        """
+
+        _log.info('Saving Config')
+        # Get all nodes in the GUI
+        node_list = self._get_node_list()
+        # Set up empty XML ETree
+        cfg_tree = _ETree.ElementTree(_ETree.Element('ROOT'))
+        cfg_root = cfg_tree.getroot()
+
+        # Save Settings
+        cfg_settings = _ETree.SubElement(cfg_root, "SETTINGS", {"auto_apply": str(self.opt_auto_apply)})
+        _ETree.SubElement(cfg_settings, 'LOG', {'verbosity': self._pumpkin_ui.verbosity})
+
+        # Iterate over Nodes
+        for node in node_list:
+            _ETree.SubElement(cfg_root, 'NODE', {'name': node.name, 'ip': node.ip})
+
+        # XML Cleanup
+        self._xml_indent(cfg_root)
+
+        # Save to disk, adding to manifest if it's a new file
+        # Set filename depending on save_default arg
+        cfg_name = "pumpkinConfig_default.xml" if save_default else "pumpkinConfig.xml"
+        cfg_path = Path(self._pumpkin_directory, cfg_name)
+        add_to_manifest = False
+        try:
+            if not cfg_path.exists() and not save_default:
+                add_to_manifest = True
+            cfg_tree.write(cfg_path)
+        except IOError:
+            _log.exception('Unable to write config to disk!')
+            return
+        except Exception:
+            _log.exception('Unknown error while saving config to disk!')
+            return
+
+        if add_to_manifest:
+            manifest_path = Path(self._pumpkin_directory, "pumpkin_client.man")
+            if manifest_path.exists():
+                with open(manifest_path, "a+") as manifest:
+                    manifest.write("\n\n#%s|%s" % ("CONFIG", cfg_path))
+
+        _log.info('Config saved to %s' % cfg_path)
+
+    def _load_from_xml(self, config):
+        """
+        This tries to open the specified config file, returning an ElementTree object
+        :param config: Path to the file to load
+        :type config: Path
+        :return: ElementTree
+        """
+
+        cfg_path = config
+        try:
+            _log.info("Checking for config file... [%s]" % cfg_path)
+            cfg = _ETree.parse(cfg_path)
+
+        except IOError:
+            _log.warning("Config file not found!")
+            return None
+
+        except _ETree.ParseError:
+            _log.error("Config file is corrupt, and cannot be read!")
+            timestamp = time.strftime("%y%m%d-%H%M", time.localtime())
+            backup_filepath = "%s.%s.BAK" % (cfg_path, timestamp)
+            try:
+                # Try to append config with timestamp - if we can't, that's because we backed up within the last minute
+                # and it should be safe to just delete current corrupt config.
+                os.rename(cfg_path, backup_filepath)
+                _log.info("Config backed up to %s" % backup_filepath)
+            except OSError:
+                _log.warning("Unable to back up config - A file already exists with this timestamp!")
+                os.remove(cfg_path)
+
+            return None
+
+        except Exception as e:
+            _log.exception("Unknown error while reading config file", e)
+            return None
+
+        # If we made it here, then we've successfully loaded our XML config :tada:
+        _log.info("Config loaded")
+        return cfg
+
+    def _load_node_config(self, path=None):
+        """
+        Loads the node config file into memory.  If path is unspecified, try the default location.
+        :param path: Optional Path to the node config to be loaded.
+        :type path: Path
+        :return: None
+        """
+
+        if path is None:
+            cfg_path = Path(os.path.expandvars("%LocalAppData%/BDF/BeanCounter/beanCounter_nodeConfig.xml"))
+        else:
+            cfg_path = path
+
+        # Load the file into memory
+        cfg = self._load_from_xml(cfg_path)
+        cfg_root = cfg.getroot()
+
+        # Parse the config
+        _log.debug("Parsing config...")
+        nodes = []
+        valid_on = None
+        try:
+            for tgt_node in cfg_root.findall("./*"):
+
+                # Nodes
+                if tgt_node.tag == "NODE":
+                    node_name = tgt_node.attrib["name"]
+                    node_ip = tgt_node.attrib["ip"]
+                    try:
+                        node_watts = tgt_node.attrib["watts"]
+                        node_watts = int(node_watts.split(".")[0])
+                    except ValueError:
+                        _log.warning("Error reading wattage in config for node %s, should be a whole integer" % node_name)
+                        node_watts = self._default_wattage
+
+                    nodes.append({"ip": node_ip,
+                                  "name": node_name,
+                                  "watts": node_watts})
+
+                    _log.debug("Loaded config for %s" % node_name)
+                    continue
+
+                # Metadata
+                elif tgt_node.tag == "METADATA":
+                    try:
+                        valid_on = tgt_node.attrib["valid_on"]
+                        valid_on = int(valid_on)
+                    except ValueError:
+                        _log.warning("valid_on (%s) is not an integer, it must be in YYYYMMDD format!" % valid_on)
+
+            # Validate valid_on
+            if len(str(valid_on)) != 8:
+                _log.warning(
+                    "The valid_on date in this config file must be in YYYYMMDD format!  Falling back to default (20230609)")
+                valid_on = 20230609
+            elif valid_on is None:
+                _log.warning("No valid_on date set in this config, falling back to default (20230609)")
+                valid_on = 20230609
+
+            config_nodes = {}
+            for node in nodes:
+                config_nodes[node["ip"]] = node
+
+            self._config_nodes[valid_on] = config_nodes
+            _log.info("Parsed config information for %d nodes, valid from %d" % (len(nodes), valid_on))
+
+        except Exception:
+            _log.exception("Error parsing config!")
+            return
+
+    # XML Utilities
+
+    def _xml_indent(self, el, depth=0):
+        """
+        Formats an XML ETree with newlines and indents.
+        :param el: Root element of XML tree.
+        :param depth: Used for recursive calls, stores depth in tree.
+        :return: None - Operates on existing tree.
+        """
+        # Prep newline and indent for child elements
+        i = "\n" + depth * "\t"
+
+        if len(el):
+            # Add newline and additional indent before sub-elements
+            if el.text:
+                el.text = el.text + i + "\t"
+            else:
+                el.text = i + "\t"
+
+            # Add newline after closing tag
+            el.tail = i
+            # Use same variable so that the last element in loop will remain accessible
+            for el in el:
+                self._xml_indent(el, depth + 1)
+            # Done looping, de-indent the last child element in the loop
+            el.tail = i
+
+        # If there aren't sub-elements, just add a newline
+        else:
+            el.text = ""
+            if not el.tail or not el.tail.strip():
+                el.tail = i
+
+    # noinspection PyMethodMayBeStatic
+    def _xml_get_bool(self, bool_input):
+        """
+        Takes a string or int input, and returns a boolean value.
+        Acceptable inputs are True, False, 1, 0, case insensitive.
+        :param bool_input:
+        :return: Boolean
+        """
+        # Normalize the input to be uppercase
+        bool_input = str(bool_input).upper()
+
+        if bool_input == "TRUE" or bool_input == "1":
+            return True
+        else:
+            return False
 
     # ---------------------------------------------------
     #                     Properties

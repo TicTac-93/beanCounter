@@ -19,18 +19,19 @@ class BeanTableNameItem(QtW.QTableWidgetItem):
     Custom QTableWidgetItem to handle job or node names.
     We'll set this up in case we need it later.
     """
-    def __init__(self, job_name, job_id):
-        super().__init__(job_name)
+    def __init__(self, value, alt=None):
+        super().__init__(value)
         self.setFlags(self.flags() & ~Qt.ItemIsEditable)
 
         self.setToolTip("Click to copy the Pulze Job ID")
 
         # We won't be modifying cell values at all, so we'll just keep the value handy in a new var
-        self.value = job_name
-        self.job_id = job_id
+        self.value = value
+        self.alt_value = alt
 
     def clicked(self):
-        clipboard.copy(self.job_id)
+        if self.alt_value is not None:
+            clipboard.copy(self.alt_value)
 
 
 class BeanTableDateItem(QtW.QTableWidgetItem):
