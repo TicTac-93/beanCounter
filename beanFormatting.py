@@ -1,6 +1,7 @@
 from PySide2.QtCore import Qt, Signal, Slot
 import PySide2.QtWidgets as QtW
 import clipboard
+import time
 
 
 # Table Styling
@@ -38,33 +39,52 @@ class BeanTableDateItem(QtW.QTableWidgetItem):
     """
     Custom QTableWidgetItem to handle sorting dates correctly.
     We can actually leave this as an alphanumeric sort so long as we use YYYY-MM-DD-HH-MM format,
-    But we'll set this up in case we need it later.
+    But we'll still sort using the UNIX timestamps to be safe.
     """
     def __init__(self, value):
-        super().__init__(value)
+        """
+        :type value: int
+        :param value: UNIX timestamp in seconds
+        """
+        time_formatted = time.strftime("%Y-%m-%d %H:%M", time.gmtime(value))
+        super().__init__(time_formatted)
         self.setFlags(self.flags() & ~Qt.ItemIsEditable)
 
-        # We won't be modifying cell values at all, so we'll just keep the value handy in a new var
+        # Store the original timestamp in seconds
         self.value = value
+
+    # Custom less-than comparison to make sure we use the seconds integer
+    def __lt__(self, other):
+        if isinstance(other, BeanTableDateItem):
+            # Ideally compare it this way
+            return self.value < other.value
+
+        else:
+            # Fallback to the default method
+            return super(QtW.QTableWidgetItem, self).__lt__(other)
 
 
 class BeanTableFrameItem(QtW.QTableWidgetItem):
     """
     Custom QTableWidgetItem to handle sorting Frame Counts correctly.
-    Simply converts the values to int before comparing.
+    Stores the value as an int, internally.
     """
     def __init__(self, value):
-        super().__init__(value)
+        """
+        :type value: int
+        :param value: Frame count
+        """
+        super().__init__(str(value))
         self.setFlags(self.flags() & ~Qt.ItemIsEditable)
 
-        # We won't be modifying cell values at all, so we'll just keep the value handy in a new var
+        # Store the value as an int
         self.value = value
 
-    # Custom less-than comparison to make sure this gets turned back into a number
+    # Custom less-than comparison to make sure we use the ints
     def __lt__(self, other):
         if isinstance(other, BeanTableFrameItem):
             # Ideally compare it this way
-            return int(self.value) < int(other.value)
+            return self.value < other.value
         else:
             # Fallback to the default method
             return super(QtW.QTableWidgetItem, self).__lt__(other)
@@ -73,30 +93,25 @@ class BeanTableFrameItem(QtW.QTableWidgetItem):
 class BeanTableFrameTimeItem(QtW.QTableWidgetItem):
     """
     Custom QTableWidgetItem to handle sorting Avg Frame Times correctly.
-    Drops any non-numeric chars and then performs a float comparison.
+    Displays the time as decimal minutes, but saves the original value in seconds for comparison.
     """
     def __init__(self, value):
-        super().__init__(value)
+        """
+        :type value: int
+        :param value: Frame time, in seconds.
+        """
+        time_formatted = "%.2f min" % (value / 60)
+        super().__init__(time_formatted)
         self.setFlags(self.flags() & ~Qt.ItemIsEditable)
 
-        # We won't be modifying cell values at all, so we'll just keep the value handy in a new var
+        # Store the frame time in seconds internally
         self.value = value
 
-    # Custom less-than comparison to make sure this gets turned back into a number
+    # Custom less-than comparison to make sure we use the seconds integer
     def __lt__(self, other):
         if isinstance(other, BeanTableFrameTimeItem):
             # Ideally compare it this way
-            # Run through the two strings, only keeping numeric and . chars
-            approved = "0123456789."
-            this_value = ""
-            that_value = ""
-
-            for char in self.value:
-                this_value += char if char in approved else ""
-            for char in other.value:
-                that_value += char if char in approved else ""
-
-            return float(this_value) < float(that_value)
+            return self.value < other.value
 
         else:
             # Fallback to the default method
@@ -106,11 +121,22 @@ class BeanTableFrameTimeItem(QtW.QTableWidgetItem):
 class BeanTableCostItem(QtW.QTableWidgetItem):
     """
     Custom QTableWidgetItem to handle sorting dollar amounts correctly.
-    Unimplemented, but we'll set this up in case we need it later.
+    Takes a float as input, simply displaying it as dollars and cents.  Stores the float for comparison.
     """
     def __init__(self, value):
-        super().__init__(value)
+        cost_formatted = "$%.2f" % value
+        super().__init__(cost_formatted)
         self.setFlags(self.flags() & ~Qt.ItemIsEditable)
 
         # We won't be modifying cell values at all, so we'll just keep the value handy in a new var
         self.value = value
+
+    # Custom less-than comparison to make sure we use the original float
+    def __lt__(self, other):
+        if isinstance(other, BeanTableCostItem):
+            # Ideally compare it this way
+            return self.value < other.value
+
+        else:
+            # Fallback to the default method
+            return super(QtW.QTableWidgetItem, self).__lt__(other)

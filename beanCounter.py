@@ -79,7 +79,7 @@ def ms_to_seconds(value):
 
 class Bean:
     """
-    Stores Pulze job information that we care about
+    Stores and processes Pulze Job information that we care about
     """
 
     def __init__(self, job, node_configs):
@@ -91,7 +91,6 @@ class Bean:
         """
 
         self._job_path = job
-        self._node_config = None
         self._job_id = None
         self._name = None
         self.proj = None
@@ -99,27 +98,41 @@ class Bean:
         self._completed = None
         self._render_time = None
         self._frame_time_avg = None
+        self._frame_count = None
+        self._node_config = None
+        self._node_stats = None
 
+        # Read and parse the job's JSON file
         with open(job, "r") as file:
             data = json.load(file)
-            self._job_id = data["id"]
-            self._name = data["name"]
-            self.proj = data["metadata"]["project"]["number"]
-            self.submitted = data["time"]["submited"]
-            self.completed = data["time"]["end"]
-            self.frame_count = data
-            self.render_time = data
-            self.frame_time = data
 
-        # TODO: Handle cases where no valid config exists?
+        self._job_id = data["id"]
+        self._name = data["name"]
+        self.proj = data["metadata"]["project"]["number"]
+        self.submitted = data["time"]["submited"]  # This typo appears in the JSON files
+        self.completed = data["time"]["end"]
+
         # Pick the newest, valid node config
-        job_date = time.strftime("%Y%m%d", self.completed)
+        # Use the submission date, since "completed" will be 0 if the job did not actually complete
+        job_date = int(time.strftime("%Y%m%d", time.localtime(self.submitted)))
         config_dates = list(node_configs.keys())
         config_dates.sort(reverse=True)
         for valid_on in config_dates:
             if valid_on < job_date:
                 self._node_config = node_configs[valid_on]
+                _log.debug("Using node config from %d" % valid_on)
                 break
+        # TODO: Handle cases where no valid config exists?
+        if self._node_config is None:
+            # Load default
+            pass
+
+        # In a perfect world we could trust the aggregated statistics in Pulze, but they're often missing (zeroed)
+        # or deceptive due to frame batching.  So we'll tally them up as we calculate the node_stats
+        self._process_node_stats(data)
+
+    # ---------------------------------------------------
+    #                    End of Init
 
     # ---------------------------------------------------
     #                    Properties
@@ -127,10 +140,18 @@ class Bean:
 
     @property
     def node_config(self):
+        """
+        :rtype: dict or None
+        :return: A Dict containing the selected node config, or None if unavailable
+        """
         return self._node_config
 
     @property
     def job_path(self):
+        """
+        :rtype: Path
+        :return: A Path object for this job's JSON file
+        """
         return self._job_path
 
     @property
@@ -143,6 +164,10 @@ class Bean:
 
     @property
     def submitted(self):
+        """
+        :rtype: int
+        :return: UNIX timestamp in seconds for when this job was submitted
+        """
         return self._submitted
 
     @submitted.setter
@@ -158,6 +183,10 @@ class Bean:
 
     @property
     def completed(self):
+        """
+        :rtype: int
+        :return: UNIX timestamp in seconds for when this job completed
+        """
         return self._completed
 
     @completed.setter
@@ -173,84 +202,156 @@ class Bean:
 
     @property
     def frame_count(self):
+        """
+        :rtype: int
+        :return: This job's frame count
+        """
         return self._frame_count
-
-    @frame_count.setter
-    def frame_count(self, data):
-        if isinstance(data, int):
-            self._frame_count = data
-        elif isinstance(data, dict):
-            frames_completed = data["statistic"]["t_completed"]
-            if frames_completed == 0:
-                _log.debug("Frame count for %s is 0, re-checking..." % self.name)
-                for task in data["tasks"]:
-                    if task["finished"] is False:
-                        continue
-                    task_frames = str(task["progress"]["packed"]["completed"]).split(",")
-                    frames_completed += len(task_frames)
-                _log.debug("Counted %d complete frames" % frames_completed)
-
-            self._frame_count = frames_completed
 
     @property
     def render_time(self):
+        """
+        :rtype: int
+        :return: This job's total render time, in seconds
+        """
         return self._render_time
-
-    @render_time.setter
-    def render_time(self, data):
-        """
-        :type data: int, dict
-        :param data: The render time in seconds or the job's JSON data
-        """
-        if isinstance(data, int):
-            self._render_time = data
-        elif isinstance(data, dict):
-            # Pulze stores time data in ms, so we'll need to convert it
-            frametime_raw = data["statistic"]["calc_frame_delta_time"]
-
-            # A common bug seems to be that aggregated stats like this are zeroed -- may need to calc manually
-            if frametime_raw == 0:
-                _log.debug("Statistics for %s corrupted, recalculating total render time..." % self.name)
-                frametime_calculated = 0
-                for task in data["tasks"]:
-                    frametime_calculated += task["time"]["end"]
-                self._render_time = ms_to_seconds(frametime_calculated)
-            else:
-                self._render_time = ms_to_seconds(frametime_raw) * self.frame_count
 
     @property
     def frame_time(self):
+        """
+        :rtype: int
+        :return: This job's average frame time, in seconds
+        """
         return self._frame_time_avg
 
-    @frame_time.setter
-    def frame_time(self, data):
+    @property
+    def node_stats(self):
         """
-        :type data: int or dict
-        :param data: The avg frame time in seconds or the job's JSON data
+        Returns a Dict of this job's node statistics, organized by IP.
+        Entries may not have keys for "name" or "watts", if a config was unavailable or incomplete.
+        :rtype: dict
+        :return: A Dict containing stats on node performance within this job, using IPs as keys.
         """
-        if isinstance(data, int):
-            self._frame_time_avg = data
-        elif isinstance(data, dict):
-            # Pulze stores times in ms, so we'll need to convert it
-            frametime_raw = data["statistic"]["calc_frame_delta_time"]
+        if self._node_stats is None:
+            self._process_node_stats()
+        return self._node_stats
 
-            # A common bug seems to be that aggregated stats like this are zeroed -- may need to calc manually
-            if frametime_raw == 0:
-                _log.debug("Statistics for %s corrupted, recalculating avg frame time..." % self.name)
-                frametime_calculated = 0
-                valid_frames = 0
-                for task in data["tasks"]:
-                    task_frametime = task["time"]["end"]
-                    frametime_calculated += task_frametime
-                    if task_frametime > 0:
-                        valid_frames += 1
+    # ---------------------------------------------------
+    #                      Methods
+    # ---------------------------------------------------
 
-                if valid_frames > 0:
-                    self._frame_time_avg = ms_to_seconds(int(frametime_calculated / valid_frames))
-                else:
-                    self._frame_time_avg = 0
-            else:
-                self._frame_time_avg = ms_to_seconds(frametime_raw)
+    @staticmethod
+    def _parse_frame_range(task_frames):
+        """
+        Tries to make sense of a frame range from Pulze, returning a list of individual frames.
+        Should handle single frames, x-y ranges, and comma-separated lists.  Or a combination.
+        :type task_frames: str or int
+        :param task_frames: The frame range from this Job's data
+        :rtype: list
+        :return: The parsed frames, as a list
+        """
+
+        if type(task_frames) is int:
+            task_frames = [task_frames]
+        elif type(task_frames) is str:
+            try:
+                task_frames = [int(n) for n in task_frames.split(",")]
+
+            except ValueError:
+                # Assume we're dealing with "-" frame-ranges, eg "1-50,60-100"
+                frame_ranges = task_frames.split(",")
+                task_frames = []
+                for x in frame_ranges:
+                    x_range = x.split("-")
+                    for i in range(int(x_range[0]), int(x_range[1]) + 1):
+                        task_frames.append(i)
+
+        else:
+            raise TypeError("Trying to parse frame numbers from Pulze, expected str or int, got %s" % type(task_frames))
+
+        return task_frames
+
+    def _process_node_stats(self, data=None):
+        """
+        Combs through the tasks within this job, aggregating detailed statistics per-node.
+        We'll also calculate some stats for the job as a whole, such as avg frame time, total render time, and frame count.
+        :type data: dict
+        :param data: Optional, data from the job's loaded JSON file.  If not passed we'll try to load it ourselves.
+        :return: None
+        """
+
+        # TODO: Handle cases where the job's data has been moved to cold storage
+        # TODO: Check for DR tasks, these are formatted a bit differently
+        # It seems to store each node's contribution as a separate task, but these do not get flagged as "finished"
+        # nor do they get an entry in "history".  They seem to store the IP in "node" as well as in the task ID
+
+        tasks = []
+        tasks_sorted = {}
+        tasks_skipped = 0
+        render_time = 0
+        frame_count = 0
+
+        if data is None:
+            # Read and parse the json file
+            with open(self.job_path, "r") as file:
+                data = json.load(file)
+
+        # Pull tasks (frames) out of the json
+        for task in data["tasks"]:
+            tasks.append(task)
+
+        for task in tasks:
+            # First things first, skip if the task is not marked as finished
+            if task["finished"] is False:
+                # _log.debug("JOB %s / TASK %s | Not marked as finished, skipping" % (data["id"], task["id"]))
+                tasks_skipped += 1
+                continue
+
+            # Pulze stores this as a list, but only ever seems to have one entry...
+            try:
+                task_ip = task["history"][0]
+            except IndexError:
+                # ... Unless they never finished rendering.
+                # _log.debug("JOB %s / TASK %s | No node associated, skipping" % (data["id"], task["id"]))
+                tasks_skipped += 1
+                continue
+
+            # The "end" entry is the total time for the frame in ms, including any file load or updating
+            # We could use "work" instead to get the render time, specifically
+            task_time = ms_to_seconds(task["time"]["work"])
+
+            task_frames = task["setup"]["frame"]
+            try:
+                task_frames = self._parse_frame_range(task_frames)
+            except Exception as e:
+                _log.exception("JOB %s / TASK %s | Could not parse frame range %s, skipping" % (data["id"], task["id"], task_frames), e)
+                continue
+
+            frame_count += len(task_frames)
+            render_time += task_time
+
+            if task_ip not in tasks_sorted.keys():
+                # Set up entries for incremental values
+                tasks_sorted[task_ip] = {"frame_count": 0,
+                                         "frames": [],
+                                         "time_total": 0,
+                                         "ip": task_ip}
+                # Try to add node metadata from our node_config
+                # If this info is missing, other functions should fall back to using IP address and the default wattage
+                if self.node_config is not None and task_ip in self.node_config.keys():
+                    this_node = self.node_config[task_ip]
+                    tasks_sorted[task_ip]["name"] = this_node["name"]
+                    tasks_sorted[task_ip]["watts"] = this_node["watts"]
+
+            tasks_sorted[task_ip]["frames"].extend(task_frames)
+            tasks_sorted[task_ip]["frame_count"] += len(task_frames)
+            tasks_sorted[task_ip]["time_total"] += task_time
+
+        self._node_stats = tasks_sorted
+        self._render_time = render_time
+        self._frame_count = frame_count
+        self._frame_time_avg = (render_time // max(frame_count, 1))  # We'll definitely have cases where a job never ran
+        _log.debug("JOB %s | %d frames, %d / %d total/avg time" % (self.name, self.frame_count, self.render_time, self.frame_time))
 
 
 class BeanProject:
@@ -286,6 +387,10 @@ class BeanProject:
 
     @property
     def jobs(self):
+        """
+        :return: A Dict of this Project's Jobs, using their IDs as keys
+        :rtype: dict[str, Bean]
+        """
         return self._jobs
 
     @property
@@ -360,10 +465,9 @@ class BeanProject:
         time_end = None
         time_farm = 0
         time_avg = 0
+        rendered_frames = 0
 
-        for job in self._jobs:
-            job = self._jobs[job]
-
+        for job in self.jobs.values():
             if time_start is None or job.submitted < time_start:
                 time_start = job.submitted
 
@@ -372,9 +476,10 @@ class BeanProject:
 
             time_farm += job.render_time
 
-            time_avg += job.frame_time
+            time_avg += job.render_time
+            rendered_frames += job.frame_count
 
-        time_avg = time_avg / self.job_count
+        time_avg = time_avg / max(rendered_frames, 1)  # Just in case, this saves us from dividing by zero.
 
         self._time_start = time_start
         self._time_end = time_end
@@ -391,6 +496,8 @@ class BeanProjectWidget(QtW.QWidget):
     """
 
     merge_pressed = Signal(BeanProject)
+    job_details_pressed = Signal(BeanProject)
+    node_details_pressed = Signal(BeanProject)
 
     def __init__(self, project, parent=None):
         """
@@ -543,10 +650,10 @@ class BeanProjectWidget(QtW.QWidget):
             self._expanded = True
 
     def _job_details_handler(self):
-        self._more_details_window = BCProjectDetailsUI(self._project)
+        self.job_details_pressed.emit(self._project)
 
     def _node_details_handler(self):
-        self._node_details_window = BCNodeDetailsUI(self._project)
+        self.node_details_pressed.emit(self._project)
 
     def _merge_handler(self):
         _log.debug("Merge %s" % self._name)
@@ -599,21 +706,26 @@ class LineItem(QtW.QWidget):
         self._lbl_value.setText(value)
 
 
-# TODO: Add config for node IP mapping, node power draw, and earliest date to consider these valid.  Fall back to avg power draw before that date.
-class BCProjectDetailsUI(QtW.QWidget):
+# TODO: Add context menu to each job, to be able to copy its ID, view a node breakdown, etc?
+class BCJobDetailsUI(QtW.QWidget):
     """
-    A pop-up window used to display more detailed information about a project, such as
-    statistics for individual jobs, node performance.
+    A pop-up window used to display more detailed information about a project, per job.
     """
 
-    def __init__(self, project):
+    def __init__(self, project, default_watts, power_cost):
         """
         :type project: BeanProject
         :param project: The BeanProject to break down
+        :type default_watts: int
+        :param default_watts: The default wattage set by the user, for when we don't have a node config.
+        :type power_cost: float
+        :param power_cost: The cost of electricity per kWh, in dollars, set by the user.
         """
         super().__init__(None)
 
         self._project = project
+        self._default_watts = default_watts
+        self._power_cost = power_cost
 
         self._name = self._project.name
         self._layout_main = QtW.QVBoxLayout()
@@ -666,20 +778,34 @@ class BCProjectDetailsUI(QtW.QWidget):
 
         i = 0
         jobs = self._project.jobs
-        for job in jobs:
-            job = jobs[job]
+        for job in jobs.values():
+            job_stats = job.node_stats
+            # Will need to iterate over the job's node stats to get power consumption
+            kwh_total = 0
+            kwh_frame = 0
+            for node in job_stats.values():
+                # Try to get watts from the node config, but if it's missing fall back on default
+                try:
+                    node_watts = node["watts"]
+                except KeyError:
+                    node_watts = self._default_watts
+
+                watt_seconds = node_watts * node["time_total"]
+                kwh_total += watt_seconds / 3600000  # Convert from watt-seconds to kWh
+                kwh_frame += kwh_total / node["frame_count"]
+
             self._tbl_jobs.setItem(i, 0,
                                    BeanTableNameItem(job.name, job.job_id))
             self._tbl_jobs.setItem(i, 1,
-                                   BeanTableDateItem(time.strftime("%Y-%m-%d %H:%M", time.gmtime(job.submitted))))
+                                   BeanTableDateItem(job.submitted))
             self._tbl_jobs.setItem(i, 2,
-                                   BeanTableFrameItem(str(job.frame_count)))
+                                   BeanTableFrameItem(job.frame_count))
             self._tbl_jobs.setItem(i, 3,
-                                   BeanTableFrameTimeItem("%.2f min" % (job.frame_time / 60.0)))
+                                   BeanTableFrameTimeItem(job.frame_time))
             self._tbl_jobs.setItem(i, 4,
-                                   BeanTableCostItem("CALC COST"))
+                                   BeanTableCostItem(kwh_total * self._power_cost))
             self._tbl_jobs.setItem(i, 5,
-                                   BeanTableCostItem("CALC COST"))
+                                   BeanTableCostItem(kwh_frame * self._power_cost))
 
             i += 1
 
@@ -711,37 +837,60 @@ class BCProjectDetailsUI(QtW.QWidget):
 
 class BCNodeDetailsUI(QtW.QWidget):
     """
-    A pop-up window used to display more detailed information about node performance, either across
-    a project or a specific job.
+    A pop-up window used to display more detailed information about node performance,
+    either across a project or a specific job.
     """
 
     ip_resolved = Signal(QtW.QTableWidgetItem, str)
 
-    def __init__(self, dataset):
+    def __init__(self, dataset, default_watts, power_cost):
         """
         :type dataset: Bean or BeanProject
         :param dataset: The job or project to break down
+        :type default_watts: int
+        :param default_watts: The default wattage set by the user, for when we don't have a node config.
+        :type power_cost: float
+        :param power_cost: The cost of electricity per kWh, in dollars, set by the user.
         """
         super().__init__(None)
 
         self._dataset = dataset
         self._node_stats = {}
+        self._default_watts = default_watts
+        self._power_cost = power_cost
 
         if isinstance(dataset, BeanProject):
-            for job in dataset.jobs:
-                job_node_stats = self._process_job(dataset.jobs[job])
-                for node in job_node_stats:
+            for job in dataset.jobs.values():
+                job_node_stats = job.node_stats
+                # We need to somewhat tediously combine all of this project's jobs' node statistics, since they're
+                # organized by IP address and we can't assume that that mapping was consistent across all jobs.
+                # So we'll try to re-organize them by their name, falling back to IP if unavailable.
+                for node in job_node_stats.values():
+                    # _log.debug(node)
+                    try:
+                        node_name = node["name"]
+                        node_watts = node["watts"]
+                    except KeyError:
+                        # Fallback in case this info was missing from the config
+                        node_name = node["ip"]
+                        node_watts = self._default_watts
+
                     # If we don't already have an entry for this node, just copy all of its data over
-                    if node not in self._node_stats.keys():
-                        self._node_stats[node] = job_node_stats[node]
+                    if node_name not in self._node_stats.keys():
+                        # _log.debug("Adding %s to _node_stats" % node_name)
+                        self._node_stats[node_name] = node
+                        # And in case these were missing...
+                        self._node_stats[node_name]["name"] = node_name
+                        self._node_stats[node_name]["watts"] = node_watts
                     else:
                         # Otherwise, increment everything
-                        self._node_stats[node]["frame_count"] += job_node_stats[node]["frame_count"]
-                        self._node_stats[node]["frames"].extend(job_node_stats[node]["frames"])
-                        self._node_stats[node]["time_total"] += job_node_stats[node]["time_total"]
+                        # _log.debug("Incrementing stats for %s" % node_name)
+                        self._node_stats[node_name]["frame_count"] += node["frame_count"]
+                        self._node_stats[node_name]["frames"].extend(node["frames"])
+                        self._node_stats[node_name]["time_total"] += node["time_total"]
 
         elif isinstance(dataset, Bean):
-            self._node_stats = self._process_job(self._dataset)
+            self._node_stats = dataset.node_stats
         else:
             raise TypeError("Expected either a Bean or BeanProject, got %s" % type(dataset))
 
@@ -799,21 +948,22 @@ class BCNodeDetailsUI(QtW.QWidget):
         self._tbl_nodes.setSortingEnabled(False)
 
         i = 0
-        self._node_ips = []
-        for node in self._node_stats:
-            node_stats = self._node_stats[node]
+        for node in self._node_stats.values():
+            avg_frame_time = node["time_total"] // node["frame_count"]  # In seconds
+            kwh_total = node["time_total"] * node["watts"] / 3600000  # Convert from watt-seconds to kWh
+            kwh_frame = avg_frame_time * node["watts"] / 3600000  # Convert from watt-seconds to kWh
+            _log.debug("Adding %s, avg frame time %d, %d frames" % (node["name"], avg_frame_time, node["frame_count"]))
             self._tbl_nodes.setItem(i, 0,
-                                    BeanTableNameItem(node))
+                                    BeanTableNameItem(node["name"]))
             self._tbl_nodes.setItem(i, 1,
-                                    BeanTableFrameItem(str(node_stats["frame_count"])))
+                                    BeanTableFrameItem(node["frame_count"]))
             self._tbl_nodes.setItem(i, 2,
-                                    BeanTableFrameTimeItem("%.2f min" % (node_stats["time_total"] / node_stats["frame_count"] / 60.0)))
+                                    BeanTableFrameTimeItem(avg_frame_time))
             self._tbl_nodes.setItem(i, 3,
-                                    BeanTableCostItem("CALC COST"))
+                                    BeanTableCostItem(kwh_total * self._power_cost))
             self._tbl_nodes.setItem(i, 4,
-                                    BeanTableCostItem("CALC COST"))
+                                    BeanTableCostItem(kwh_frame * self._power_cost))
 
-            self._node_ips.append(self._tbl_nodes.item(i, 0))
             i += 1
 
         # Now we can screw everything up by sorting the table
@@ -825,107 +975,6 @@ class BCNodeDetailsUI(QtW.QWidget):
 
         # ---------------------------------------------------
         #                    End of Init
-
-    @staticmethod
-    def _process_job(job):
-        """
-        Goes over every task within a job, collecting data on frame times and which node was assigned
-        :type job: Path or Bean
-        :param job: A Path to the job's json file, or a Bean.
-        :return type: dict
-        :return: A Dictionary containing all tasks and stats grouped by node ip, or name if available
-        """
-
-        # TODO: Handle cases where the job's data has been moved to cold storage
-
-        tasks = []
-        tasks_sorted = {}
-
-        if isinstance(job, Bean):
-            job_path = job.job_path
-        elif isinstance(job, Path):
-            job_path = job
-        else:
-            raise TypeError("Expected a Bean or Path, got %s" % (type(job)))
-
-        # Read tasks (frames) out of the json file
-        with open(job_path, "r") as file:
-            data = json.load(file)
-            for task in data["tasks"]:
-                tasks.append(task)
-
-        for task in tasks:
-            # First things first, skip if the task is not marked as finished
-            if task["finished"] is False:
-                _log.debug("JOB %s / TASK %s | Not marked as finished, skipping" % (data["id"], task["id"]))
-                continue
-            # Pulze stores this as a list, but only ever seems to have one entry...
-            try:
-                task_ip = task["history"][0]
-            except IndexError:
-                # ... Unless they never finished rendering.
-                _log.debug("JOB %s / TASK %s | No node associated, skipping" % (data["id"], task["id"]))
-                continue
-
-            # The "end" entry is the total time for the frame in ms, including any file load or updating
-            # We could use "work" instead to get the render time, specifically
-            task_time = ms_to_seconds(task["time"]["end"])
-
-            # This could be a single int, a "," separated string of numbers, or a "-" separated range.
-            # Or a combination, probably.
-            task_frames = task["setup"]["frame"]
-            if type(task_frames) is int:
-                task_frames = [task_frames]
-            elif type(task_frames) is str:
-                try:
-                    task_frames = [int(n) for n in task_frames.split(",")]
-                    _log.debug("JOB %s / TASK %s | Nth-Frame range" % (data["id"], task["id"]))
-
-                except ValueError:
-                    # Assume we're dealing with "-" frame-ranges, eg "1-50,60-100"
-                    _log.debug("JOB %s / TASK %s | Attempting to parse frame range %s" % (data["id"], task["id"], task_frames))
-                    frame_ranges = task_frames.split(",")
-                    task_frames = []
-                    for x in frame_ranges:
-                        x_range = x.split("-")
-                        for i in range(int(x_range[0]), int(x_range[1]) + 1):
-                            task_frames.append(i)
-
-                    _log.debug("JOB %s / TASK %s | x-y frame range" % (data["id"], task["id"]))
-
-                except Exception as e:
-                    _log.exception("JOB %s / TASK %s | Could not parse frame range %s, skipping" % (data["id"], task["id"], task_frames), e)
-                    continue
-
-            else:
-                raise TypeError("Trying to parse frame numbers from Pulze, expected str or int, got %s" % type(task_frames))
-
-            if task_ip not in tasks_sorted.keys():
-                tasks_sorted[task_ip] = {"frame_count": 0,
-                                         "frames": [],
-                                         "time_total": 0}
-
-            tasks_sorted[task_ip]["frames"].extend(task_frames)
-            tasks_sorted[task_ip]["frame_count"] += len(task_frames)
-            tasks_sorted[task_ip]["time_total"] += task_time
-
-        return tasks_sorted
-
-    def _resolve_node_name(self, ip, item):
-        """
-        Tries to resolve a given IP address to a hostname, then updates the table widget
-        :type ip: str
-        :param ip: IP Address
-        :type item: QTableWidgetItem
-        """
-        try:
-            hostname = socket.gethostbyaddr(ip)
-            _log.debug("Resolved %s into %s" % (ip, hostname))
-        except socket.herror:
-            _log.warning("Unable to resolve %s" % ip)
-            return
-
-        self.ip_resolved.emit(item, hostname[0])
 
     @Slot(QtW.QTableWidgetItem, str)
     def update_cell(self, item, value):
@@ -1029,7 +1078,6 @@ class BCMergeDialog(QtW.QDialog):
         return self._mode
 
 
-# TODO: Set up structure for adding nodes to power consumption config
 class BeanCounterUI(QtW.QMainWindow):
     """
     The main UI for BeanCounter
@@ -1047,6 +1095,8 @@ class BeanCounterUI(QtW.QMainWindow):
         super().__init__(parent)
 
         self._beancounter = beancounter
+        self._proj_details_ui = None
+        self._node_details_ui = None
         self._app = app
 
         # ---------------------------------------------------
@@ -1106,9 +1156,11 @@ class BeanCounterUI(QtW.QMainWindow):
         self._power_scroll = QtW.QScrollArea()
         self._power_scroll_widget = QtW.QWidget()
         lbl_power_avg = QtW.QLabel("Avg Power Draw:")
-        self._le_power_avg = QtW.QLineEdit()
+        self._le_power_avg = QtW.QLineEdit(str(self._beancounter.default_wattage))
         lbl_watts_1 = QtW.QLabel("Watts")
-        self._btn_add_node_power = QtW.QPushButton("+")
+        lbl_power_cost = QtW.QLabel("Cost of Electricity:")
+        self._le_power_cost = QtW.QLineEdit(str(self._beancounter.power_cost))
+        lbl_power_cost_2 = QtW.QLabel("$/kWh")
 
         # ---------------------------------------------------
         #                   Widget Layout
@@ -1170,8 +1222,6 @@ class BeanCounterUI(QtW.QMainWindow):
         self._power_scroll_widget.setLayout(power_scroll_wrapper)
         self._power_scroll_layout = QtW.QVBoxLayout()
         power_scroll_wrapper.addLayout(self._power_scroll_layout)
-        power_scroll_wrapper.addLayout(self._layout_horizontal(self._btn_add_node_power,
-                                                               stretch=1))
         power_scroll_wrapper.addStretch()
         self._power_scroll.setWidget(self._power_scroll_widget)
         settings_layout.addWidget(self._power_scroll)
@@ -1179,6 +1229,10 @@ class BeanCounterUI(QtW.QMainWindow):
         self._power_scroll_layout.addLayout(self._layout_horizontal(lbl_power_avg,
                                                                     self._le_power_avg,
                                                                     lbl_watts_1,
+                                                                    stretch=1))
+        self._power_scroll_layout.addLayout(self._layout_horizontal(lbl_power_cost,
+                                                                    self._le_power_cost,
+                                                                    lbl_power_cost_2,
                                                                     stretch=1))
 
         settings_layout.addStretch()
@@ -1278,6 +1332,7 @@ class BeanCounterUI(QtW.QMainWindow):
         # ---------------------------------------------------
 
         self._le_power_avg.setFixedWidth(50)
+        self._le_power_cost.setFixedWidth(50)
         self._le_setting_pulze.setReadOnly(True)
         self._le_setting_db.setReadOnly(True)
 
@@ -1286,7 +1341,6 @@ class BeanCounterUI(QtW.QMainWindow):
         power_scroll_wrapper.setSpacing(10)
         self._power_scroll.setWidgetResizable(True)
         self._power_scroll.setMinimumSize(200, 150)
-        self._btn_add_node_power.setFixedSize(30, 30)
 
         # Resize window to default
         self.resize(300, 400)
@@ -1300,6 +1354,9 @@ class BeanCounterUI(QtW.QMainWindow):
 
         self._btn_browse_pulze.pressed.connect(self._browse_pulze_handler)
         self._btn_browse_db.pressed.connect(self._browse_db_handler)
+
+        self._le_power_avg.editingFinished.connect(self._default_wattage_handler)
+        self._le_power_cost.editingFinished.connect(self._power_cost_handler)
 
         # ---------------------------------------------------
         #                     End of Init
@@ -1347,6 +1404,8 @@ class BeanCounterUI(QtW.QMainWindow):
         new_proj = BeanProjectWidget(project)
         new_proj.setProperty("Title", "project")
         new_proj.merge_pressed.connect(self.open_merge_dialog)
+        new_proj.job_details_pressed.connect(self.open_job_details)
+        new_proj.node_details_pressed.connect(self.open_node_details)
 
         self._proj_scroll_layout.addWidget(new_proj)
 
@@ -1383,6 +1442,28 @@ class BeanCounterUI(QtW.QMainWindow):
         if dialog_return:
             merge_selection = merge_dialog.selection
             self._beancounter.merge_projects(proj_main.name, merge_selection)
+
+    @Slot(BeanProject)
+    def open_job_details(self, proj):
+        """
+        :type proj: BeanProject
+        :param proj: The BeanProject to show a job breakdown for.
+        """
+        if self._proj_details_ui is not None:
+            self._proj_details_ui.deleteLater()
+        self._proj_details_ui = BCJobDetailsUI(proj, self._beancounter.default_wattage, self._beancounter.power_cost)
+        _log.debug("Opening job details for %s" % proj.name)
+
+    @Slot(BeanProject)
+    def open_node_details(self, dataset):
+        """
+        :type dataset: Bean or BeanProject
+        :param dataset: The Bean or BeanProject to show a performance breakdown for.
+        """
+        if self._node_details_ui is not None:
+            self._node_details_ui.deleteLater()
+        self._node_details_ui = BCNodeDetailsUI(dataset, self._beancounter.default_wattage, self._beancounter.power_cost)
+        _log.debug("Opening node details for %s" % dataset.name)
 
     def open_file_browser(self, dir_mode=False, message=None, current_path=None, sel_filter=None):
         """
@@ -1480,6 +1561,12 @@ class BeanCounterUI(QtW.QMainWindow):
         self.update_database_path(db_path)
         _log.info("BeanCounter Database set to %s" % db_path.absolute())
 
+    def _default_wattage_handler(self):
+        self._beancounter.default_wattage = self._le_power_avg.text()
+
+    def _power_cost_handler(self):
+        self._beancounter.power_cost = self._le_power_cost.text()
+
     # ---------------------------------------------------
     #                Properties / Slots
     # ---------------------------------------------------
@@ -1510,6 +1597,8 @@ class BeanCounter(QObject):
         # ---------------------------------------------------
 
         self._app = app
+        self._default_wattage = 200
+        self._power_cost = 0.16
         self._beancounter_ui = BeanCounterUI(self, app)
         self._beancounter_ui.scan_dir.connect(self.scan_dir)
         self.status_major.connect(self._beancounter_ui.status_major)
@@ -1522,7 +1611,6 @@ class BeanCounter(QObject):
         self._database_path = None
         self._database = None
 
-        self._default_wattage = 200
         self._config_nodes = {}
         self._load_node_config()
 
@@ -1866,6 +1954,38 @@ class BeanCounter(QObject):
     @property
     def projects(self):
         return self._projects
+
+    @property
+    def default_wattage(self):
+        return self._default_wattage
+
+    @default_wattage.setter
+    def default_wattage(self, watts):
+        """
+        :type watts: str or int
+        :param watts: The wattage to use for nodes with no config, should be a whole number.
+        """
+        try:
+            self._default_wattage = int(watts)
+            _log.info("Updated default wattage to %d" % self.default_wattage)
+        except ValueError:
+            _log.warning("Could not update default wattage, failed to convert %s to int!" % watts)
+
+    @property
+    def power_cost(self):
+        return self._power_cost
+
+    @power_cost.setter
+    def power_cost(self, cost):
+        """
+        :type cost: float or str
+        :param cost: The cost of power in $/kWh
+        """
+        try:
+            self._power_cost = float(cost)
+            _log.info("Updated cost of power to $%s/kWh" % str(self.power_cost))
+        except ValueError:
+            _log.warning("Could not update power cost, failed to convert %s to float!" % cost)
 
 
 def main():
