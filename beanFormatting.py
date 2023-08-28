@@ -18,21 +18,43 @@ class DelegateAlignRight(QtW.QStyledItemDelegate):
 class BeanTableNameItem(QtW.QTableWidgetItem):
     """
     Custom QTableWidgetItem to handle job or node names.
-    We'll set this up in case we need it later.
+    Also stores several other values that we may find useful
     """
-    def __init__(self, value, alt=None):
+    def __init__(self, value, job_id=None, job_bean=None, node_ip=None):
         super().__init__(value)
         self.setFlags(self.flags() & ~Qt.ItemIsEditable)
 
         self.setToolTip("Click to copy the Pulze Job ID")
 
         # We won't be modifying cell values at all, so we'll just keep the value handy in a new var
-        self.value = value
-        self.alt_value = alt
+        self._value = value
+        self._job_id = job_id
+        self._job_bean = job_bean
+        self._node_ip = node_ip
 
-    def clicked(self):
-        if self.alt_value is not None:
-            clipboard.copy(self.alt_value)
+    @property
+    def job_id(self):
+        """
+        :rtype: str or None
+        :return: The job ID for this cell, if set
+        """
+        return self._job_id
+
+    @property
+    def job_bean(self):
+        """
+        :rtype: Bean or None
+        :return: The Bean this cell represents, if set
+        """
+        return self._job_bean
+
+    @property
+    def node_ip(self):
+        """
+        :rtype: str or None
+        :return: The IP for this node, if set
+        """
+        return self._node_ip
 
 
 class BeanTableDateItem(QtW.QTableWidgetItem):
@@ -51,13 +73,13 @@ class BeanTableDateItem(QtW.QTableWidgetItem):
         self.setFlags(self.flags() & ~Qt.ItemIsEditable)
 
         # Store the original timestamp in seconds
-        self.value = value
+        self._value = value
 
     # Custom less-than comparison to make sure we use the seconds integer
     def __lt__(self, other):
         if isinstance(other, BeanTableDateItem):
             # Ideally compare it this way
-            return self.value < other.value
+            return self._value < other._value
 
         else:
             # Fallback to the default method
@@ -78,13 +100,13 @@ class BeanTableFrameItem(QtW.QTableWidgetItem):
         self.setFlags(self.flags() & ~Qt.ItemIsEditable)
 
         # Store the value as an int
-        self.value = value
+        self._value = value
 
     # Custom less-than comparison to make sure we use the ints
     def __lt__(self, other):
         if isinstance(other, BeanTableFrameItem):
             # Ideally compare it this way
-            return self.value < other.value
+            return self._value < other._value
         else:
             # Fallback to the default method
             return super(QtW.QTableWidgetItem, self).__lt__(other)
@@ -105,13 +127,13 @@ class BeanTableFrameTimeItem(QtW.QTableWidgetItem):
         self.setFlags(self.flags() & ~Qt.ItemIsEditable)
 
         # Store the frame time in seconds internally
-        self.value = value
+        self._value = value
 
     # Custom less-than comparison to make sure we use the seconds integer
     def __lt__(self, other):
         if isinstance(other, BeanTableFrameTimeItem):
             # Ideally compare it this way
-            return self.value < other.value
+            return self._value < other._value
 
         else:
             # Fallback to the default method
@@ -123,19 +145,28 @@ class BeanTableCostItem(QtW.QTableWidgetItem):
     Custom QTableWidgetItem to handle sorting dollar amounts correctly.
     Takes a float as input, simply displaying it as dollars and cents.  Stores the float for comparison.
     """
-    def __init__(self, value):
-        cost_formatted = "$%.2f" % value
+    def __init__(self, value, high_precision=False):
+        """
+        :type value: float
+        :param value: The value to display, in dollars
+        :type high_precision: bool
+        :param high_precision: Show additional decimal places, default False
+        """
+        if high_precision:
+            cost_formatted = "$%.4f" % value
+        else:
+            cost_formatted = "$%.2f" % value
         super().__init__(cost_formatted)
         self.setFlags(self.flags() & ~Qt.ItemIsEditable)
 
         # We won't be modifying cell values at all, so we'll just keep the value handy in a new var
-        self.value = value
+        self._value = value
 
     # Custom less-than comparison to make sure we use the original float
     def __lt__(self, other):
         if isinstance(other, BeanTableCostItem):
             # Ideally compare it this way
-            return self.value < other.value
+            return self._value < other._value
 
         else:
             # Fallback to the default method

@@ -1,5 +1,6 @@
 # Bean Counter
 # A way to generate reports from Pulze Render Manager jobs, including CPU hours, avg frame times, etc.
+from PySide2.QtWidgets import QTableWidgetItem
 
 # This will blossom into a beautiful, useful app.  Just you wait.
 
@@ -25,17 +26,18 @@ from beanFormatting import *
 
 # PySide2
 import PySide2.QtWidgets as QtW
-from PySide2.QtCore import Qt, QObject, Slot, Signal, QModelIndex
+from PySide2.QtCore import Qt, QObject, Slot, Signal
+from PySide2.QtGui import QContextMenuEvent
 
 # Misc
 import xml.etree.ElementTree as _ETree
 # from memory_profiler import profile
 from sys import argv, exit
 from pathlib import Path
-import clipboard
+# import clipboard
 import threading
 import logging
-import socket
+# import socket
 import time
 import json
 import sys
@@ -77,6 +79,9 @@ def ms_to_seconds(value):
         return 1
 
 
+# ------------------------------
+#      BeanCounter Classes
+# ------------------------------
 class Bean:
     """
     Stores and processes Pulze Job information that we care about
@@ -489,6 +494,128 @@ class BeanProject:
         self._stats_ready = True
 
 
+# ------------------------------
+#          UI Classes
+# ------------------------------
+class LineItem(QtW.QWidget):
+    """
+    A simple widget to display a pair of data on a single line in the format Key:  Value
+    """
+    def __init__(self, key="", value="", parent=None):
+        """
+        :param key: The first item, justified left
+        :param value: The second item, justified right
+        :param parent: Optional
+        """
+        super().__init__(parent)
+
+        self.key = key
+        self.value = value
+
+        self._layout_main = QtW.QHBoxLayout()
+        self._lbl_key = QtW.QLabel(self.key + ": ")
+        self._lbl_value = QtW.QLabel(self.value)
+
+        self._layout_main.addWidget(self._lbl_key)
+        self._layout_main.addStretch()
+        self._layout_main.addWidget(self._lbl_value)
+
+        self.setLayout(self._layout_main)
+
+        self.setObjectName("LineItem")
+        self._layout_main.setMargin(5)
+        self._layout_main.setSpacing(0)
+        self.setAttribute(Qt.WA_StyledBackground, True)
+
+    def set_key(self, key):
+        self.key = key
+        self._lbl_key.setText(key + ": ")
+
+    def set_value(self, value):
+        self.value = value
+        self._lbl_value.setText(value)
+
+
+class BCTableWidget(QtW.QTableWidget):
+    """
+    Add some context menu actions to the QTableWidget
+    """
+
+    request_job_details = Signal(Bean)
+
+    def __init__(self, rows=None, columns=None, parent=None, table_type=1):
+        """
+        :type rows: int
+        :param rows: Optional, number of rows to initialize with
+        :type columns: int
+        :param columns: Optional, number of columns to initialize with
+        :type parent: QWidget
+        :param parent: Optional, set the parent of this widget
+        :type table_type: int
+        :param table_type: Defines the context menu actions based on what we're showing.  1=Jobs, 2=Nodes
+        """
+        super().__init__(rows, columns, parent)
+
+        self._table_type = table_type
+        self._menu = None
+        self._menu_cell = None
+
+    def contextMenuEvent(self, event):
+        """
+        Custom context menu for our TableWidget
+        :type event: QContextMenuEvent
+        :param event: The Qt event that called this
+        """
+        menu = QtW.QMenu(self)
+        self._menu = menu
+
+        # Get the cell that was right-clicked and store it for our handler methods
+        # If this returns "None" we can just bail out, it means the user clicked on empty space
+        self._menu_cell = self.itemAt(event.pos())
+        if self._menu_cell is None:
+            return
+        _log.debug("Context menu opened on %s" % self._menu_cell.text())
+
+        if self._table_type == 1:
+            job_details = menu.addAction("View Job Details")
+            job_details.triggered.connect(self._job_details_handler)
+            job_id = menu.addAction("Copy Job ID to clipboard")
+            job_id.triggered.connect(self._job_id_handler)
+        elif self._table_type == 2:
+            node_ip = menu.addAction("Copy Node IP to clipboard")
+            node_ip.triggered.connect(self._node_ip_handler)
+
+        menu.move(event.globalPos())
+        menu.show()
+
+    def _job_details_handler(self):
+        """
+        Gets the job that was selected and requests a BCNodeDetailsUI be opened for it
+        """
+        bean = self.itemAt(0, self._menu_cell.row()).job_bean
+        if bean is not None:
+            self.request_job_details.emit(bean)
+            _log.info("Getting details for %s" % bean.name)
+
+    def _job_id_handler(self):
+        """
+        Copies the selected job's ID to the clipboard
+        """
+        ip = self.itemAt(0, self._menu_cell.row()).job_id
+        if ip is not None:
+            clipboard.copy(ip)
+            _log.info("Copied %s" % ip)
+
+    def _node_ip_handler(self):
+        """
+        Copies the selected node's IP to the clipboard
+        """
+        ip = self.itemAt(0, self._menu_cell.row()).node_ip
+        if ip is not None:
+            clipboard.copy(ip)
+            _log.info("Copied %s" % ip)
+
+
 class BeanProjectWidget(QtW.QWidget):
     """
     A GUI Widget for each Project entry.
@@ -667,52 +794,13 @@ class BeanProjectWidget(QtW.QWidget):
         self._li_frame_time.set_value(str(round(self._project.time_avg / 60, 2)) + " minutes")
 
 
-class LineItem(QtW.QWidget):
-    """
-    A simple widget to display a pair of data on a single line in the format Key:  Value
-    """
-    def __init__(self, key="", value="", parent=None):
-        """
-        :param key: The first item, justified left
-        :param value: The second item, justified right
-        :param parent: Optional
-        """
-        super().__init__(parent)
-
-        self.key = key
-        self.value = value
-
-        self._layout_main = QtW.QHBoxLayout()
-        self._lbl_key = QtW.QLabel(self.key + ": ")
-        self._lbl_value = QtW.QLabel(self.value)
-
-        self._layout_main.addWidget(self._lbl_key)
-        self._layout_main.addStretch()
-        self._layout_main.addWidget(self._lbl_value)
-
-        self.setLayout(self._layout_main)
-
-        self.setObjectName("LineItem")
-        self._layout_main.setMargin(5)
-        self._layout_main.setSpacing(0)
-        self.setAttribute(Qt.WA_StyledBackground, True)
-
-    def set_key(self, key):
-        self.key = key
-        self._lbl_key.setText(key + ": ")
-
-    def set_value(self, value):
-        self.value = value
-        self._lbl_value.setText(value)
-
-
 # TODO: Add context menu to each job, to be able to copy its ID, view a node breakdown, etc?
 class BCJobDetailsUI(QtW.QWidget):
     """
     A pop-up window used to display more detailed information about a project, per job.
     """
 
-    def __init__(self, project, default_watts, power_cost):
+    def __init__(self, project, default_watts, power_cost, main_ui):
         """
         :type project: BeanProject
         :param project: The BeanProject to break down
@@ -720,12 +808,15 @@ class BCJobDetailsUI(QtW.QWidget):
         :param default_watts: The default wattage set by the user, for when we don't have a node config.
         :type power_cost: float
         :param power_cost: The cost of electricity per kWh, in dollars, set by the user.
+        :type main_ui: BeanCounterUI
+        :param main_ui: The main BeanCounterUI
         """
         super().__init__(None)
 
         self._project = project
         self._default_watts = default_watts
         self._power_cost = power_cost
+        self._main_ui = main_ui
 
         self._name = self._project.name
         self._layout_main = QtW.QVBoxLayout()
@@ -736,7 +827,7 @@ class BCJobDetailsUI(QtW.QWidget):
         #                 Widget Construction
         # ---------------------------------------------------
 
-        self._tbl_jobs = QtW.QTableWidget()
+        self._tbl_jobs = BCTableWidget(table_type=1)
         self._tbl_jobs.setRowCount(self._project.job_count)
         self._tbl_jobs.setColumnCount(6)
 
@@ -770,6 +861,12 @@ class BCJobDetailsUI(QtW.QWidget):
         self._tbl_jobs.setMinimumSize(500, 250)
 
         # ---------------------------------------------------
+        #                    Connections
+        # ---------------------------------------------------
+
+        self._tbl_jobs.request_job_details.connect(self._main_ui.open_node_details)
+
+        # ---------------------------------------------------
         #                  Table Population
         # ---------------------------------------------------
 
@@ -782,7 +879,6 @@ class BCJobDetailsUI(QtW.QWidget):
             job_stats = job.node_stats
             # Will need to iterate over the job's node stats to get power consumption
             kwh_total = 0
-            kwh_frame = 0
             for node in job_stats.values():
                 # Try to get watts from the node config, but if it's missing fall back on default
                 try:
@@ -791,11 +887,12 @@ class BCJobDetailsUI(QtW.QWidget):
                     node_watts = self._default_watts
 
                 watt_seconds = node_watts * node["time_total"]
-                kwh_total += watt_seconds / 3600000  # Convert from watt-seconds to kWh
-                kwh_frame += kwh_total / node["frame_count"]
+                kwh_total += (watt_seconds / 3600000)  # Convert from watt-seconds to kWh
+
+            kwh_frame = kwh_total / max(1, job.frame_count)
 
             self._tbl_jobs.setItem(i, 0,
-                                   BeanTableNameItem(job.name, job.job_id))
+                                   BeanTableNameItem(job.name, job_id=job.job_id, job_bean=job))
             self._tbl_jobs.setItem(i, 1,
                                    BeanTableDateItem(job.submitted))
             self._tbl_jobs.setItem(i, 2,
@@ -805,7 +902,7 @@ class BCJobDetailsUI(QtW.QWidget):
             self._tbl_jobs.setItem(i, 4,
                                    BeanTableCostItem(kwh_total * self._power_cost))
             self._tbl_jobs.setItem(i, 5,
-                                   BeanTableCostItem(kwh_frame * self._power_cost))
+                                   BeanTableCostItem(kwh_frame * self._power_cost, high_precision=True))
 
             i += 1
 
@@ -813,26 +910,11 @@ class BCJobDetailsUI(QtW.QWidget):
         self._tbl_jobs.sortItems(1, Qt.SortOrder.AscendingOrder)
         self._tbl_jobs.setSortingEnabled(True)
 
-        # ---------------------------------------------------
-        #                 Widget Connections
-        # ---------------------------------------------------
-
-        self._tbl_jobs.cellClicked.connect(self._cell_clicked_handler)
-
         self.setWindowTitle("%s Job Details" % self._name)
         self.show()
 
         # ---------------------------------------------------
         #                    End of Init
-
-    @Slot(int, int)
-    def _cell_clicked_handler(self, row, column):
-        cell = self._tbl_jobs.item(row, column)
-
-        try:
-            cell.clicked()
-        except AttributeError:
-            return
 
 
 class BCNodeDetailsUI(QtW.QWidget):
@@ -890,7 +972,24 @@ class BCNodeDetailsUI(QtW.QWidget):
                         self._node_stats[node_name]["time_total"] += node["time_total"]
 
         elif isinstance(dataset, Bean):
-            self._node_stats = dataset.node_stats
+            # We still need to iterate over this data, making sure to clean up any missing fields
+            # Slightly simplified, since we're only dealing with a single job
+            for node in dataset.node_stats.values():
+                # _log.debug(node)
+                try:
+                    node_name = node["name"]
+                    node_watts = node["watts"]
+                except KeyError:
+                    # Fallback in case this info was missing from the config
+                    node_name = node["ip"]
+                    node_watts = self._default_watts
+
+                # Just copy all of its data over
+                # _log.debug("Adding %s to _node_stats" % node_name)
+                self._node_stats[node_name] = node
+                # And in case these were missing...
+                self._node_stats[node_name]["name"] = node_name
+                self._node_stats[node_name]["watts"] = node_watts
         else:
             raise TypeError("Expected either a Bean or BeanProject, got %s" % type(dataset))
 
@@ -902,7 +1001,7 @@ class BCNodeDetailsUI(QtW.QWidget):
         #                 Widget Construction
         # ---------------------------------------------------
 
-        self._tbl_nodes = QtW.QTableWidget()
+        self._tbl_nodes = BCTableWidget(table_type=2)
         self._tbl_nodes.setRowCount(len(self._node_stats))
         self._tbl_nodes.setColumnCount(5)
 
@@ -949,12 +1048,12 @@ class BCNodeDetailsUI(QtW.QWidget):
 
         i = 0
         for node in self._node_stats.values():
-            avg_frame_time = node["time_total"] // node["frame_count"]  # In seconds
+            avg_frame_time = node["time_total"] // max(1, node["frame_count"])  # In seconds
             kwh_total = node["time_total"] * node["watts"] / 3600000  # Convert from watt-seconds to kWh
-            kwh_frame = avg_frame_time * node["watts"] / 3600000  # Convert from watt-seconds to kWh
-            _log.debug("Adding %s, avg frame time %d, %d frames" % (node["name"], avg_frame_time, node["frame_count"]))
+            kwh_frame = kwh_total / max(1, node["frame_count"])
+            # _log.debug("Adding %s, avg frame time %d, %d frames" % (node["name"], avg_frame_time, node["frame_count"]))
             self._tbl_nodes.setItem(i, 0,
-                                    BeanTableNameItem(node["name"]))
+                                    BeanTableNameItem(node["name"], node_ip=node["ip"]))
             self._tbl_nodes.setItem(i, 1,
                                     BeanTableFrameItem(node["frame_count"]))
             self._tbl_nodes.setItem(i, 2,
@@ -962,7 +1061,7 @@ class BCNodeDetailsUI(QtW.QWidget):
             self._tbl_nodes.setItem(i, 3,
                                     BeanTableCostItem(kwh_total * self._power_cost))
             self._tbl_nodes.setItem(i, 4,
-                                    BeanTableCostItem(kwh_frame * self._power_cost))
+                                    BeanTableCostItem(kwh_frame * self._power_cost, high_precision=True))
 
             i += 1
 
@@ -1451,10 +1550,11 @@ class BeanCounterUI(QtW.QMainWindow):
         """
         if self._proj_details_ui is not None:
             self._proj_details_ui.deleteLater()
-        self._proj_details_ui = BCJobDetailsUI(proj, self._beancounter.default_wattage, self._beancounter.power_cost)
+        self._proj_details_ui = BCJobDetailsUI(proj, self._beancounter.default_wattage, self._beancounter.power_cost, self)
         _log.debug("Opening job details for %s" % proj.name)
 
     @Slot(BeanProject)
+    @Slot(Bean)
     def open_node_details(self, dataset):
         """
         :type dataset: Bean or BeanProject
@@ -1567,11 +1667,23 @@ class BeanCounterUI(QtW.QMainWindow):
     def _power_cost_handler(self):
         self._beancounter.power_cost = self._le_power_cost.text()
 
-    # ---------------------------------------------------
-    #                Properties / Slots
-    # ---------------------------------------------------
+    def closeEvent(self, event):
+        """
+        Reimplementation of the PyQt close handler, to make sure we close any child windows.
+        :type event: QtW.QCloseEvent
+        :param event: The triggering event
+        """
+        if self._node_details_ui is not None:
+            self._node_details_ui.close()
+        if self._proj_details_ui is not None:
+            self._proj_details_ui.close()
+
+        event.accept()
 
 
+# ------------------------------
+#          Main Class
+# ------------------------------
 class BeanCounter(QObject):
 
     status_major = Signal(str)
