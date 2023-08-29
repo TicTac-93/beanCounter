@@ -1,16 +1,14 @@
 # Bean Counter
-# A way to generate reports from Pulze Render Manager jobs, including CPU hours, avg frame times, etc.
-from PySide2.QtWidgets import QTableWidgetItem
-
-# This will blossom into a beautiful, useful app.  Just you wait.
+# A way to generate reports from Pulze Render Manager jobs.
 
 # ----------------
 # Production Notes
 # ----------------
 # Duration times are stored as ms
 # Timestamps are UNIX standard, but with 3 extra integers at the end??
-# -- This seems to be ms, which is unnecessarily precise tbh
+# -- This seems to be ms, which is unsupported by the time library.  Off with their tails!
 # I've profiled the Beans' memory footprint to be only 10MB/1000 JSON files, pretty good.
+# ^^ This might be higher now, we've started storing a lot more data since then
 #
 # We will ultimately want to collect and cache data pertaining to:
 # -- Rough amount of GHz Hrs spent on project (to be used in cost estimates)
@@ -125,7 +123,7 @@ class Bean:
         for valid_on in config_dates:
             if valid_on < job_date:
                 self._node_config = node_configs[valid_on]
-                _log.debug("Using node config from %d" % valid_on)
+                # _log.debug("Using node config from %d" % valid_on)
                 break
         # TODO: Handle cases where no valid config exists?
         if self._node_config is None:
@@ -342,11 +340,13 @@ class Bean:
                                          "time_total": 0,
                                          "ip": task_ip}
                 # Try to add node metadata from our node_config
-                # If this info is missing, other functions should fall back to using IP address and the default wattage
+                # If this info is missing, other functions should fall back to using IP address and the farm defaults
                 if self.node_config is not None and task_ip in self.node_config.keys():
                     this_node = self.node_config[task_ip]
                     tasks_sorted[task_ip]["name"] = this_node["name"]
                     tasks_sorted[task_ip]["watts"] = this_node["watts"]
+                    tasks_sorted[task_ip]["threads"] = this_node["threads"]
+                    tasks_sorted[task_ip]["ghz"] = this_node["ghz"]
 
             tasks_sorted[task_ip]["frames"].extend(task_frames)
             tasks_sorted[task_ip]["frame_count"] += len(task_frames)
@@ -356,7 +356,7 @@ class Bean:
         self._render_time = render_time
         self._frame_count = frame_count
         self._frame_time_avg = (render_time // max(frame_count, 1))  # We'll definitely have cases where a job never ran
-        _log.debug("JOB %s | %d frames, %d / %d total/avg time" % (self.name, self.frame_count, self.render_time, self.frame_time))
+        # _log.debug("JOB %s | %d frames, %d / %d total/avg time" % (self.name, self.frame_count, self.render_time, self.frame_time))
 
 
 class BeanProject:
@@ -588,11 +588,12 @@ class BCTableWidget(QtW.QTableWidget):
         menu.move(event.globalPos())
         menu.show()
 
+    # Friendly reminder that the item() method is (row, column).  Most other methods are (x,y), this is confusing!
     def _job_details_handler(self):
         """
         Gets the job that was selected and requests a BCNodeDetailsUI be opened for it
         """
-        bean = self.itemAt(0, self._menu_cell.row()).job_bean
+        bean = self.item(self._menu_cell.row(), 0).job_bean
         if bean is not None:
             self.request_job_details.emit(bean)
             _log.info("Getting details for %s" % bean.name)
@@ -601,7 +602,7 @@ class BCTableWidget(QtW.QTableWidget):
         """
         Copies the selected job's ID to the clipboard
         """
-        ip = self.itemAt(0, self._menu_cell.row()).job_id
+        ip = self.item(self._menu_cell.row(), 0).job_id
         if ip is not None:
             clipboard.copy(ip)
             _log.info("Copied %s" % ip)
@@ -610,7 +611,7 @@ class BCTableWidget(QtW.QTableWidget):
         """
         Copies the selected node's IP to the clipboard
         """
-        ip = self.itemAt(0, self._menu_cell.row()).node_ip
+        ip = self.item(self._menu_cell.row(), 0).node_ip
         if ip is not None:
             clipboard.copy(ip)
             _log.info("Copied %s" % ip)
@@ -794,13 +795,12 @@ class BeanProjectWidget(QtW.QWidget):
         self._li_frame_time.set_value(str(round(self._project.time_avg / 60, 2)) + " minutes")
 
 
-# TODO: Add context menu to each job, to be able to copy its ID, view a node breakdown, etc?
 class BCJobDetailsUI(QtW.QWidget):
     """
     A pop-up window used to display more detailed information about a project, per job.
     """
 
-    def __init__(self, project, default_watts, power_cost, main_ui):
+    def __init__(self, project, default_watts, power_cost, default_threads, default_ghz, main_ui):
         """
         :type project: BeanProject
         :param project: The BeanProject to break down
@@ -808,6 +808,10 @@ class BCJobDetailsUI(QtW.QWidget):
         :param default_watts: The default wattage set by the user, for when we don't have a node config.
         :type power_cost: float
         :param power_cost: The cost of electricity per kWh, in dollars, set by the user.
+        :type default_threads: int
+        :param default_threads: The default thread count set by the user, for when we don't have a node config.
+        :type default_ghz: float
+        :param default_ghz: The default CPU speed set by the user, for when we don't have a node config.
         :type main_ui: BeanCounterUI
         :param main_ui: The main BeanCounterUI
         """
@@ -816,6 +820,8 @@ class BCJobDetailsUI(QtW.QWidget):
         self._project = project
         self._default_watts = default_watts
         self._power_cost = power_cost
+        self._default_threads = default_threads
+        self._default_ghz = default_ghz
         self._main_ui = main_ui
 
         self._name = self._project.name
@@ -829,7 +835,7 @@ class BCJobDetailsUI(QtW.QWidget):
 
         self._tbl_jobs = BCTableWidget(table_type=1)
         self._tbl_jobs.setRowCount(self._project.job_count)
-        self._tbl_jobs.setColumnCount(6)
+        self._tbl_jobs.setColumnCount(7)
 
         # ---------------------------------------------------
         #                   Widget Layout
@@ -847,9 +853,10 @@ class BCJobDetailsUI(QtW.QWidget):
         self._tbl_jobs.setItemDelegateForColumn(3, delegate)
         self._tbl_jobs.setItemDelegateForColumn(4, delegate)
         self._tbl_jobs.setItemDelegateForColumn(5, delegate)
+        self._tbl_jobs.setItemDelegateForColumn(6, delegate)
 
         # Column titles and sizing
-        self._tbl_jobs.setHorizontalHeaderLabels(["Job Name", "Date", "Frames", "Avg Time", "Cost", "$/Frame"])
+        self._tbl_jobs.setHorizontalHeaderLabels(["Job Name", "Date", "Frames", "Avg Time", "GHz-Hrs", "Cost", "$/Frame"])
         header = self._tbl_jobs.horizontalHeader()
         header.setSectionResizeMode(0, QtW.QHeaderView.Stretch)
         header.setSectionResizeMode(1, QtW.QHeaderView.ResizeToContents)
@@ -857,6 +864,7 @@ class BCJobDetailsUI(QtW.QWidget):
         header.setSectionResizeMode(3, QtW.QHeaderView.ResizeToContents)
         header.setSectionResizeMode(4, QtW.QHeaderView.ResizeToContents)
         header.setSectionResizeMode(5, QtW.QHeaderView.ResizeToContents)
+        header.setSectionResizeMode(6, QtW.QHeaderView.ResizeToContents)
 
         self._tbl_jobs.setMinimumSize(500, 250)
 
@@ -870,6 +878,8 @@ class BCJobDetailsUI(QtW.QWidget):
         #                  Table Population
         # ---------------------------------------------------
 
+        # _log.debug("Widget constructed")
+
         # Disable sorting so we don't screw anything up (or lag the program)
         self._tbl_jobs.setSortingEnabled(False)
 
@@ -879,15 +889,27 @@ class BCJobDetailsUI(QtW.QWidget):
             job_stats = job.node_stats
             # Will need to iterate over the job's node stats to get power consumption
             kwh_total = 0
+            ghz_hr_total = 0
             for node in job_stats.values():
                 # Try to get watts from the node config, but if it's missing fall back on default
                 try:
                     node_watts = node["watts"]
                 except KeyError:
                     node_watts = self._default_watts
+                # Try to get threads from the node config, but if it's missing fall back on default
+                try:
+                    node_threads = node["threads"]
+                except KeyError:
+                    node_threads = self._default_threads
+                # Try to get CPU GHz from the node config, but if it's missing fall back on default
+                try:
+                    node_ghz = node["ghz"]
+                except KeyError:
+                    node_ghz = self._default_ghz
 
                 watt_seconds = node_watts * node["time_total"]
                 kwh_total += (watt_seconds / 3600000)  # Convert from watt-seconds to kWh
+                ghz_hr_total += (node_threads * node_ghz * node["time_total"] / 3600)  # Convert from seconds to hours
 
             kwh_frame = kwh_total / max(1, job.frame_count)
 
@@ -900,8 +922,10 @@ class BCJobDetailsUI(QtW.QWidget):
             self._tbl_jobs.setItem(i, 3,
                                    BeanTableFrameTimeItem(job.frame_time))
             self._tbl_jobs.setItem(i, 4,
-                                   BeanTableCostItem(kwh_total * self._power_cost))
+                                   BeanTableGHzHrItem(ghz_hr_total))
             self._tbl_jobs.setItem(i, 5,
+                                   BeanTableCostItem(kwh_total * self._power_cost))
+            self._tbl_jobs.setItem(i, 6,
                                    BeanTableCostItem(kwh_frame * self._power_cost, high_precision=True))
 
             i += 1
@@ -925,7 +949,7 @@ class BCNodeDetailsUI(QtW.QWidget):
 
     ip_resolved = Signal(QtW.QTableWidgetItem, str)
 
-    def __init__(self, dataset, default_watts, power_cost):
+    def __init__(self, dataset, default_watts, power_cost, default_threads, default_ghz):
         """
         :type dataset: Bean or BeanProject
         :param dataset: The job or project to break down
@@ -933,6 +957,10 @@ class BCNodeDetailsUI(QtW.QWidget):
         :param default_watts: The default wattage set by the user, for when we don't have a node config.
         :type power_cost: float
         :param power_cost: The cost of electricity per kWh, in dollars, set by the user.
+        :type default_threads: int
+        :param default_threads: The default thread count set by the user, for when we don't have a node config.
+        :type default_ghz: float
+        :param default_ghz: The default CPU speed set by the user, for when we don't have a node config.
         """
         super().__init__(None)
 
@@ -940,6 +968,8 @@ class BCNodeDetailsUI(QtW.QWidget):
         self._node_stats = {}
         self._default_watts = default_watts
         self._power_cost = power_cost
+        self._default_threads = default_threads
+        self._default_ghz = default_ghz
 
         if isinstance(dataset, BeanProject):
             for job in dataset.jobs.values():
@@ -956,6 +986,16 @@ class BCNodeDetailsUI(QtW.QWidget):
                         # Fallback in case this info was missing from the config
                         node_name = node["ip"]
                         node_watts = self._default_watts
+                    # Try to get threads from the node config, but if it's missing fall back on default
+                    try:
+                        node_threads = node["threads"]
+                    except KeyError:
+                        node_threads = self._default_threads
+                    # Try to get CPU GHz from the node config, but if it's missing fall back on default
+                    try:
+                        node_ghz = node["ghz"]
+                    except KeyError:
+                        node_ghz = self._default_ghz
 
                     # If we don't already have an entry for this node, just copy all of its data over
                     if node_name not in self._node_stats.keys():
@@ -964,6 +1004,8 @@ class BCNodeDetailsUI(QtW.QWidget):
                         # And in case these were missing...
                         self._node_stats[node_name]["name"] = node_name
                         self._node_stats[node_name]["watts"] = node_watts
+                        self._node_stats[node_name]["threads"] = node_threads
+                        self._node_stats[node_name]["ghz"] = node_ghz
                     else:
                         # Otherwise, increment everything
                         # _log.debug("Incrementing stats for %s" % node_name)
@@ -978,11 +1020,24 @@ class BCNodeDetailsUI(QtW.QWidget):
                 # _log.debug(node)
                 try:
                     node_name = node["name"]
-                    node_watts = node["watts"]
                 except KeyError:
                     # Fallback in case this info was missing from the config
                     node_name = node["ip"]
+                try:
+                    node_watts = node["watts"]
+                except KeyError:
+                    # Fallback in case this info was missing from the config
                     node_watts = self._default_watts
+                try:
+                    node_threads = node["threads"]
+                except KeyError:
+                    # Fallback in case this info was missing from the config
+                    node_threads = self._default_threads
+                try:
+                    node_ghz = node["ghz"]
+                except KeyError:
+                    # Fallback in case this info was missing from the config
+                    node_ghz = self._default_ghz
 
                 # Just copy all of its data over
                 # _log.debug("Adding %s to _node_stats" % node_name)
@@ -990,6 +1045,8 @@ class BCNodeDetailsUI(QtW.QWidget):
                 # And in case these were missing...
                 self._node_stats[node_name]["name"] = node_name
                 self._node_stats[node_name]["watts"] = node_watts
+                self._node_stats[node_name]["threads"] = node_threads
+                self._node_stats[node_name]["ghz"] = node_ghz
         else:
             raise TypeError("Expected either a Bean or BeanProject, got %s" % type(dataset))
 
@@ -1003,7 +1060,7 @@ class BCNodeDetailsUI(QtW.QWidget):
 
         self._tbl_nodes = BCTableWidget(table_type=2)
         self._tbl_nodes.setRowCount(len(self._node_stats))
-        self._tbl_nodes.setColumnCount(5)
+        self._tbl_nodes.setColumnCount(6)
 
         # ---------------------------------------------------
         #                   Widget Layout
@@ -1021,23 +1078,19 @@ class BCNodeDetailsUI(QtW.QWidget):
         self._tbl_nodes.setItemDelegateForColumn(2, delegate)
         self._tbl_nodes.setItemDelegateForColumn(3, delegate)
         self._tbl_nodes.setItemDelegateForColumn(4, delegate)
+        self._tbl_nodes.setItemDelegateForColumn(5, delegate)
 
         # Column titles and sizing
-        self._tbl_nodes.setHorizontalHeaderLabels(["Node", "Frames", "Avg Time", "Cost", "$/Frame"])
+        self._tbl_nodes.setHorizontalHeaderLabels(["Node", "Frames", "Avg Time", "GHz-Hrs", "Cost", "$/Frame"])
         header = self._tbl_nodes.horizontalHeader()
         header.setSectionResizeMode(0, QtW.QHeaderView.Stretch)
         header.setSectionResizeMode(1, QtW.QHeaderView.ResizeToContents)
         header.setSectionResizeMode(2, QtW.QHeaderView.ResizeToContents)
         header.setSectionResizeMode(3, QtW.QHeaderView.ResizeToContents)
         header.setSectionResizeMode(4, QtW.QHeaderView.ResizeToContents)
+        header.setSectionResizeMode(5, QtW.QHeaderView.ResizeToContents)
 
         self._tbl_nodes.setMinimumSize(500, 250)
-
-        # ---------------------------------------------------
-        #                    Connections
-        # ---------------------------------------------------
-
-        self.ip_resolved.connect(self.update_cell)
 
         # ---------------------------------------------------
         #                  Table Population
@@ -1051,6 +1104,7 @@ class BCNodeDetailsUI(QtW.QWidget):
             avg_frame_time = node["time_total"] // max(1, node["frame_count"])  # In seconds
             kwh_total = node["time_total"] * node["watts"] / 3600000  # Convert from watt-seconds to kWh
             kwh_frame = kwh_total / max(1, node["frame_count"])
+            ghz_hr_total = (node["threads"] * node["ghz"] * node["time_total"] / 3600)  # Convert from seconds to hours
             # _log.debug("Adding %s, avg frame time %d, %d frames" % (node["name"], avg_frame_time, node["frame_count"]))
             self._tbl_nodes.setItem(i, 0,
                                     BeanTableNameItem(node["name"], node_ip=node["ip"]))
@@ -1059,8 +1113,10 @@ class BCNodeDetailsUI(QtW.QWidget):
             self._tbl_nodes.setItem(i, 2,
                                     BeanTableFrameTimeItem(avg_frame_time))
             self._tbl_nodes.setItem(i, 3,
-                                    BeanTableCostItem(kwh_total * self._power_cost))
+                                    BeanTableGHzHrItem(ghz_hr_total))
             self._tbl_nodes.setItem(i, 4,
+                                    BeanTableCostItem(kwh_total * self._power_cost))
+            self._tbl_nodes.setItem(i, 5,
                                     BeanTableCostItem(kwh_frame * self._power_cost, high_precision=True))
 
             i += 1
@@ -1550,7 +1606,12 @@ class BeanCounterUI(QtW.QMainWindow):
         """
         if self._proj_details_ui is not None:
             self._proj_details_ui.deleteLater()
-        self._proj_details_ui = BCJobDetailsUI(proj, self._beancounter.default_wattage, self._beancounter.power_cost, self)
+        self._proj_details_ui = BCJobDetailsUI(proj,
+                                               self._beancounter.default_wattage,
+                                               self._beancounter.power_cost,
+                                               self._beancounter.default_threads,
+                                               self._beancounter.default_ghz,
+                                               self)
         _log.debug("Opening job details for %s" % proj.name)
 
     @Slot(BeanProject)
@@ -1562,7 +1623,11 @@ class BeanCounterUI(QtW.QMainWindow):
         """
         if self._node_details_ui is not None:
             self._node_details_ui.deleteLater()
-        self._node_details_ui = BCNodeDetailsUI(dataset, self._beancounter.default_wattage, self._beancounter.power_cost)
+        self._node_details_ui = BCNodeDetailsUI(dataset,
+                                                self._beancounter.default_wattage,
+                                                self._beancounter.power_cost,
+                                                self._beancounter.default_threads,
+                                                self._beancounter.default_ghz)
         _log.debug("Opening node details for %s" % dataset.name)
 
     def open_file_browser(self, dir_mode=False, message=None, current_path=None, sel_filter=None):
@@ -1710,6 +1775,8 @@ class BeanCounter(QObject):
 
         self._app = app
         self._default_wattage = 200
+        self._default_threads = 30
+        self._default_ghz = 3.4
         self._power_cost = 0.16
         self._beancounter_ui = BeanCounterUI(self, app)
         self._beancounter_ui.scan_dir.connect(self.scan_dir)
@@ -1900,7 +1967,8 @@ class BeanCounter(QObject):
 
         _log.info('Config saved to %s' % cfg_path)
 
-    def _load_from_xml(self, config):
+    @staticmethod
+    def _load_from_xml(config):
         """
         This tries to open the specified config file, returning an ElementTree object
         :param config: Path to the file to load
@@ -1948,8 +2016,9 @@ class BeanCounter(QObject):
         :return: None
         """
 
+        # TODO: This shouldn't be hardcoded
         if path is None:
-            cfg_path = Path(os.path.expandvars("%LocalAppData%/BDF/BeanCounter/beanCounter_nodeConfig.xml"))
+            cfg_path = Path(os.path.expandvars("./beanCounter_nodeConfig.xml"))
         else:
             cfg_path = path
 
@@ -1974,12 +2043,28 @@ class BeanCounter(QObject):
                     except ValueError:
                         _log.warning("Error reading wattage in config for node %s, should be a whole integer" % node_name)
                         node_watts = self._default_wattage
+                    try:
+                        node_threads = int(tgt_node.attrib["threads"])
+                    except ValueError:
+                        _log.warning("Error reading threads in config for node %s, should be a whole integer" % node_name)
+                        node_threads = self._default_threads
+                    try:
+                        node_ghz = float(tgt_node.attrib["ghz"])
+                    except ValueError:
+                        _log.warning("Error reading GHz in config for node %s, should be a float or integer" % node_name)
+                        node_ghz = self._default_ghz
 
                     nodes.append({"ip": node_ip,
                                   "name": node_name,
-                                  "watts": node_watts})
+                                  "watts": node_watts,
+                                  "threads": node_threads,
+                                  "ghz": node_ghz})
 
-                    _log.debug("Loaded config for %s" % node_name)
+                    _log.debug("Loaded config for %s | %s / %d Watts / %d Threads @ %.1f GHz" % (node_name,
+                                                                                                 node_ip,
+                                                                                                 node_watts,
+                                                                                                 node_threads,
+                                                                                                 node_ghz))
                     continue
 
                 # Metadata
@@ -2098,6 +2183,40 @@ class BeanCounter(QObject):
             _log.info("Updated cost of power to $%s/kWh" % str(self.power_cost))
         except ValueError:
             _log.warning("Could not update power cost, failed to convert %s to float!" % cost)
+
+    @property
+    def default_threads(self):
+        return self._default_threads
+
+    @default_threads.setter
+    def default_threads(self, threads):
+        """
+        :type threads: int or str
+        :param threads: The CPU thread count to use for nodes with no config, should be a whole number.
+        """
+        try:
+            self._default_threads = int(threads)
+            _log.info("Updated default CPU Threads to $%s" % str(self.default_threads))
+        except ValueError:
+            _log.warning("Could not update default CPU Threads, failed to convert %s to int!" % threads)
+
+    @property
+    def default_ghz(self):
+        return self._default_ghz
+
+    @default_ghz.setter
+    def default_ghz(self, ghz):
+        """
+        :type ghz: float or str
+        :param ghz: The CPU speed to use for nodes with no config, in GHz
+        """
+        try:
+            self._default_ghz = float(ghz)
+            _log.info("Updated default CPU Speed to %.1f GHz" % self._default_ghz)
+        except ValueError:
+            _log.warning("Could not update default CPU Speed, failed to convert %s to float!" % ghz)
+
+
 
 
 def main():

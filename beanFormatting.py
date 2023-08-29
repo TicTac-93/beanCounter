@@ -171,3 +171,29 @@ class BeanTableCostItem(QtW.QTableWidgetItem):
         else:
             # Fallback to the default method
             return super(QtW.QTableWidgetItem, self).__lt__(other)
+
+
+class BeanTableGHzHrItem(QtW.QTableWidgetItem):
+    """
+    Custom QTableWidgetItem to handle sorting GHz Hours correctly.
+    Displays this with one decimal place, but saves the original float for comparison.
+    """
+    def __init__(self, value):
+        """
+        :type value: float
+        :param value: CPU time spent rendering, in GHz Hours
+        """
+        super().__init__("%.1f" % value)
+        self.setFlags(self.flags() & ~Qt.ItemIsEditable)
+
+        # Store the value as an int
+        self._value = value
+
+    # Custom less-than comparison to make sure we use the ints
+    def __lt__(self, other):
+        if isinstance(other, BeanTableGHzHrItem):
+            # Ideally compare it this way
+            return self._value < other._value
+        else:
+            # Fallback to the default method
+            return super(QtW.QTableWidgetItem, self).__lt__(other)

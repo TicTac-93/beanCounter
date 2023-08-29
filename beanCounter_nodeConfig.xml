@@ -1,0 +1,27 @@
+<ROOT>
+	<!-- Metadata for this config file -->
+	<!-- This config will apply to jobs that ran AFTER the valid_on date (YYYYMMDD) -->
+	<!-- Older jobs will use the farm averages stored in user Settings -->
+	<METADATA valid_on="20230609" />
+
+	<!--
+	NAME: The name of the node (duh).  It's used both for display in the UI as well as organizing stored data
+	IP: The node's IPv4 address.  It's used in conjunction with NAME for display and organization
+	WATTS: The power draw of the node when rendering.  This should be an integer
+	THREADS: The number of threads the node has.  It's used in calculating GHz Hours
+	GHZ: The speed of the node's CPU.  It's used in calculating GHz Hours
+	-->
+	<NODE name="BRDF01R05" ip="192.168.168.105" watts="150" threads="12" ghz="3.3"/>
+	<NODE name="BRDF01R06" ip="192.168.168.106" watts="150" threads="12" ghz="3.3"/>
+	<NODE name="BRDF01R09" ip="192.168.168.109" watts="130" threads="12" ghz="4.3"/>
+	<NODE name="BRDF01R10" ip="192.168.168.110" watts="120" threads="16" ghz="3.7"/>
+	<NODE name="BRDF01R11" ip="192.168.168.111" watts="120" threads="16" ghz="3.7"/>
+	<NODE name="BRDF01R12" ip="192.168.168.112" watts="200" threads="32" ghz="3.4"/>
+	<NODE name="BRDF01R13" ip="192.168.168.113" watts="200" threads="32" ghz="3.4"/>
+	<NODE name="BRDF01R14" ip="192.168.168.114" watts="200" threads="32" ghz="3.4"/>
+	<NODE name="BRDF01R15" ip="192.168.168.115" watts="200" threads="32" ghz="3.4"/>
+	<NODE name="BRDF01R16" ip="192.168.168.116" watts="270" threads="48" ghz="3.0"/>
+	<NODE name="BRDF01R17" ip="192.168.168.117" watts="270" threads="48" ghz="3.0"/>
+	<NODE name="BRDF01R18" ip="192.168.168.118" watts="270" threads="48" ghz="3.0"/>
+	<NODE name="BRDF01R19" ip="192.168.168.119" watts="270" threads="48" ghz="3.0"/>
+</ROOT>
