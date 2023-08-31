@@ -1,6 +1,5 @@
 from PySide2.QtCore import Qt, Signal, Slot
 import PySide2.QtWidgets as QtW
-import clipboard
 import time
 
 

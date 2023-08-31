@@ -18,21 +18,26 @@
 #
 # End Notes
 
+print("Importing modules...")
+
 # Beans
+print("Beans")
 import bean_loggers
 from beanFormatting import *
 
 # PySide2
+print("PySide")
 import PySide2.QtWidgets as QtW
 from PySide2.QtCore import Qt, QObject, Slot, Signal
 from PySide2.QtGui import QContextMenuEvent
 
 # Misc
+print("Misc")
 import xml.etree.ElementTree as _ETree
 # from memory_profiler import profile
 from sys import argv, exit
 from pathlib import Path
-# import clipboard
+import clipboard
 import threading
 import logging
 # import socket
@@ -40,6 +45,8 @@ import time
 import json
 import sys
 import os
+
+print("Done")
 
 # Enable high-DPI scaling
 QtW.QApplication.setAttribute(Qt.AA_EnableHighDpiScaling, True)
@@ -51,6 +58,8 @@ if getattr(sys, 'frozen', False) and hasattr(sys, '_MEIPASS'):
 else:
     compiled = False
 
+print("Setting up the real logger...")
+
 # Base logger setup
 _log_root = logging.getLogger('BeanCounter')
 _log_root.setLevel(logging.DEBUG)
@@ -58,7 +67,9 @@ _log = logging.getLogger('BeanCounter.Main')
 _log_root.addHandler(bean_loggers.NullHandler())
 _log.info('Bean Logger reporting for duty')
 
-version = "DEV" if not compiled else "1.0"
+print("Done")
+
+version = "DEV" if not compiled else "0.1"
 
 
 def ms_to_seconds(value):
@@ -1306,8 +1317,8 @@ class BeanCounterUI(QtW.QMainWindow):
         lbl_setting_db = QtW.QLabel("BeanCounter Database:")
         self._le_setting_db = QtW.QLineEdit()
         self._btn_browse_db = QtW.QPushButton("Browse...")
-        lbl_settings_power = QtW.QLabel("Power Consumption")
-        lbl_settings_power.setObjectName("h1")
+        lbl_settings_farm = QtW.QLabel("Farm Settings")
+        lbl_settings_farm.setObjectName("h1")
         self._power_scroll = QtW.QScrollArea()
         self._power_scroll_widget = QtW.QWidget()
         lbl_power_avg = QtW.QLabel("Avg Power Draw:")
@@ -1316,6 +1327,12 @@ class BeanCounterUI(QtW.QMainWindow):
         lbl_power_cost = QtW.QLabel("Cost of Electricity:")
         self._le_power_cost = QtW.QLineEdit(str(self._beancounter.power_cost))
         lbl_power_cost_2 = QtW.QLabel("$/kWh")
+        lbl_threads_1 = QtW.QLabel("Avg CPU Threads:")
+        self._le_threads = QtW.QLineEdit(str(self._beancounter.default_threads))
+        lbl_threads_2 = QtW.QLabel("")
+        lbl_cpu_speed_1 = QtW.QLabel("Avg CPU Speed:")
+        self._le_cpu_speed = QtW.QLineEdit(str(self._beancounter.default_ghz))
+        lbl_cpu_speed_2 = QtW.QLabel("GHz")
 
         # ---------------------------------------------------
         #                   Widget Layout
@@ -1370,25 +1387,33 @@ class BeanCounterUI(QtW.QMainWindow):
         settings_layout.addLayout(self._layout_horizontal(lbl_setting_db,
                                                           self._le_setting_db,
                                                           self._btn_browse_db))
-        settings_layout.addWidget(lbl_settings_power)
+        settings_layout.addWidget(lbl_settings_farm)
 
         # Power Consumption ScrollArea
         power_scroll_wrapper = QtW.QVBoxLayout()
         self._power_scroll_widget.setLayout(power_scroll_wrapper)
-        self._power_scroll_layout = QtW.QVBoxLayout()
-        power_scroll_wrapper.addLayout(self._power_scroll_layout)
+        self._farmsettings_scroll_layout = QtW.QVBoxLayout()
+        power_scroll_wrapper.addLayout(self._farmsettings_scroll_layout)
         power_scroll_wrapper.addStretch()
         self._power_scroll.setWidget(self._power_scroll_widget)
         settings_layout.addWidget(self._power_scroll)
 
-        self._power_scroll_layout.addLayout(self._layout_horizontal(lbl_power_avg,
-                                                                    self._le_power_avg,
-                                                                    lbl_watts_1,
-                                                                    stretch=1))
-        self._power_scroll_layout.addLayout(self._layout_horizontal(lbl_power_cost,
-                                                                    self._le_power_cost,
-                                                                    lbl_power_cost_2,
-                                                                    stretch=1))
+        self._farmsettings_scroll_layout.addLayout(self._layout_horizontal(lbl_power_avg,
+                                                                           self._le_power_avg,
+                                                                           lbl_watts_1,
+                                                                           stretch=1))
+        self._farmsettings_scroll_layout.addLayout(self._layout_horizontal(lbl_power_cost,
+                                                                           self._le_power_cost,
+                                                                           lbl_power_cost_2,
+                                                                           stretch=1))
+        self._farmsettings_scroll_layout.addLayout(self._layout_horizontal(lbl_threads_1,
+                                                                           self._le_threads,
+                                                                           lbl_threads_2,
+                                                                           stretch=1))
+        self._farmsettings_scroll_layout.addLayout(self._layout_horizontal(lbl_cpu_speed_1,
+                                                                           self._le_cpu_speed,
+                                                                           lbl_cpu_speed_2,
+                                                                           stretch=1))
 
         settings_layout.addStretch()
         self._page_settings.setLayout(settings_layout)
@@ -1488,6 +1513,12 @@ class BeanCounterUI(QtW.QMainWindow):
 
         self._le_power_avg.setFixedWidth(50)
         self._le_power_cost.setFixedWidth(50)
+        self._le_threads.setFixedWidth(50)
+        self._le_cpu_speed.setFixedWidth(50)
+        lbl_watts_1.setFixedWidth(30)
+        lbl_power_cost_2.setFixedWidth(30)
+        lbl_threads_2.setFixedWidth(30)
+        lbl_cpu_speed_2.setFixedWidth(30)
         self._le_setting_pulze.setReadOnly(True)
         self._le_setting_db.setReadOnly(True)
 
@@ -1512,6 +1543,8 @@ class BeanCounterUI(QtW.QMainWindow):
 
         self._le_power_avg.editingFinished.connect(self._default_wattage_handler)
         self._le_power_cost.editingFinished.connect(self._power_cost_handler)
+        self._le_threads.editingFinished.connect(self._threads_handler)
+        self._le_cpu_speed.editingFinished.connect(self._cpu_speed_handler)
 
         # ---------------------------------------------------
         #                     End of Init
@@ -1694,7 +1727,7 @@ class BeanCounterUI(QtW.QMainWindow):
         self._btn_scan.setDisabled(True)
         self._btn_scan.hide()
         # self._proj_scrollarea.show()
-        self.scan_dir.emit(Path(r"D:\Josh\Documents\_BDF\Dev\python\beanCounter\testDir\PulzeRepository"))
+        self.scan_dir.emit(Path(r".\testDir\PulzeRepository"))
 
     def _list_ui_projects(self):
         count = self._proj_scroll_layout.count()
@@ -1732,6 +1765,12 @@ class BeanCounterUI(QtW.QMainWindow):
     def _power_cost_handler(self):
         self._beancounter.power_cost = self._le_power_cost.text()
 
+    def _threads_handler(self):
+        self._beancounter.default_threads = self._le_threads.text()
+
+    def _cpu_speed_handler(self):
+        self._beancounter.default_ghz = self._le_cpu_speed.text()
+
     def closeEvent(self, event):
         """
         Reimplementation of the PyQt close handler, to make sure we close any child windows.
@@ -1763,8 +1802,8 @@ class BeanCounter(QObject):
         #                    Logger Setup
         # ---------------------------------------------------
 
-        # Attach the console logger (DEV ONLY)
-        if not compiled:
+        # Attach the console logger (DEV ONLY) (JK)
+        if not compiled or True:
             console_handler = bean_loggers.LogToConsole()
             console_handler.setLevel(logging.DEBUG)
             _log_root.addHandler(console_handler)
@@ -2165,8 +2204,10 @@ class BeanCounter(QObject):
         try:
             self._default_wattage = int(watts)
             _log.info("Updated default wattage to %d" % self.default_wattage)
+            self.status_minor.emit("Default Wattage set to %d" % self.default_wattage)
         except ValueError:
             _log.warning("Could not update default wattage, failed to convert %s to int!" % watts)
+            self.status_minor.emit("ERROR: Default wattage not an int!")
 
     @property
     def power_cost(self):
@@ -2181,8 +2222,10 @@ class BeanCounter(QObject):
         try:
             self._power_cost = float(cost)
             _log.info("Updated cost of power to $%s/kWh" % str(self.power_cost))
+            self.status_minor.emit("Cost of Power set to %s/kWh" % str(self.power_cost))
         except ValueError:
             _log.warning("Could not update power cost, failed to convert %s to float!" % cost)
+            self.status_minor.emit("ERROR: Power cost not an int or float!")
 
     @property
     def default_threads(self):
@@ -2196,9 +2239,11 @@ class BeanCounter(QObject):
         """
         try:
             self._default_threads = int(threads)
-            _log.info("Updated default CPU Threads to $%s" % str(self.default_threads))
+            _log.info("Updated default CPU Threads to %s" % str(self.default_threads))
+            self.status_minor.emit("Default CPU Threads set to %d" % self.default_threads)
         except ValueError:
             _log.warning("Could not update default CPU Threads, failed to convert %s to int!" % threads)
+            self.status_minor.emit("ERROR: CPU Threads not an int!")
 
     @property
     def default_ghz(self):
@@ -2212,22 +2257,22 @@ class BeanCounter(QObject):
         """
         try:
             self._default_ghz = float(ghz)
-            _log.info("Updated default CPU Speed to %.1f GHz" % self._default_ghz)
+            _log.info("Updated default CPU Speed to %.1f GHz" % self.default_ghz)
+            self.status_minor.emit("Default CPU Speed set to %.1f GHz" % self.default_ghz)
         except ValueError:
             _log.warning("Could not update default CPU Speed, failed to convert %s to float!" % ghz)
+            self.status_minor.emit("ERROR: CPU Speed not a float!")
 
 
+print("Setting up QApplication...")
+# Create the Qt Application
+app = QtW.QApplication(argv)
 
+print("Setting up BeanCounter...")
+# Create and show the UI
+beancounter = BeanCounter(app)
 
-def main():
-    # Create the Qt Application
-    app = QtW.QApplication(argv)
-
-    # Create and show the UI
-    beancounter = BeanCounter(app)
-
-    # Run the main Qt Loop
-    exit(app.exec_())
-
-
-main()
+print("You should be seeing BeanCounter logs by now")
+print("Running QApplication")
+# Run the main Qt Loop
+sys.exit(app.exec_())
