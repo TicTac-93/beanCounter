@@ -33,7 +33,7 @@ from PySide2.QtGui import QContextMenuEvent
 
 # Misc
 print("Misc")
-import xml.etree.ElementTree as _ETree
+import xml.etree.ElementTree as ETree
 # from memory_profiler import profile
 from sys import argv, exit
 from pathlib import Path
@@ -1322,16 +1322,16 @@ class BeanCounterUI(QtW.QMainWindow):
         self._power_scroll = QtW.QScrollArea()
         self._power_scroll_widget = QtW.QWidget()
         lbl_power_avg = QtW.QLabel("Avg Power Draw:")
-        self._le_power_avg = QtW.QLineEdit(str(self._beancounter.default_wattage))
+        self._le_power_avg = QtW.QLineEdit()
         lbl_watts_1 = QtW.QLabel("Watts")
         lbl_power_cost = QtW.QLabel("Cost of Electricity:")
-        self._le_power_cost = QtW.QLineEdit(str(self._beancounter.power_cost))
+        self._le_power_cost = QtW.QLineEdit()
         lbl_power_cost_2 = QtW.QLabel("$/kWh")
         lbl_threads_1 = QtW.QLabel("Avg CPU Threads:")
-        self._le_threads = QtW.QLineEdit(str(self._beancounter.default_threads))
+        self._le_threads = QtW.QLineEdit()
         lbl_threads_2 = QtW.QLabel("")
         lbl_cpu_speed_1 = QtW.QLabel("Avg CPU Speed:")
-        self._le_cpu_speed = QtW.QLineEdit(str(self._beancounter.default_ghz))
+        self._le_cpu_speed = QtW.QLineEdit()
         lbl_cpu_speed_2 = QtW.QLabel("GHz")
 
         # ---------------------------------------------------
@@ -1547,6 +1547,16 @@ class BeanCounterUI(QtW.QMainWindow):
         self._le_cpu_speed.editingFinished.connect(self._cpu_speed_handler)
 
         # ---------------------------------------------------
+        #                Update User Settings
+        # ---------------------------------------------------
+        self.update_pulze_path(self._beancounter.pulze_path)
+        self.update_database_path(self._beancounter.database_path)
+        self._le_power_avg.setText(str(self._beancounter.default_wattage))
+        self._le_power_cost.setText(str(self._beancounter.power_cost))
+        self._le_threads.setText(str(self._beancounter.default_threads))
+        self._le_cpu_speed.setText(str(self._beancounter.default_ghz))
+
+        # ---------------------------------------------------
         #                     End of Init
 
     # ---------------------------------------------------
@@ -1674,13 +1684,14 @@ class BeanCounterUI(QtW.QMainWindow):
         :type current_path: Path
         :param sel_filter: Optional filter to apply to the file browser, eg "Images (*.png *.xpm *.jpg);;Text files (*.txt);;XML files (*.xml)"
         :type sel_filter: String
+        :rtype: Path or None
         :return: The selection as a Path, or None.
         """
 
         if current_path is None:
             current_path = ""
         else:
-            current_path = current_path.absolute()
+            current_path = str(current_path.resolve())
 
         if message is None:
             if dir_mode:
@@ -1737,12 +1748,14 @@ class BeanCounterUI(QtW.QMainWindow):
         _log.debug("UI has %d project widgets \n %s" % (count, widgets))
 
     def _browse_pulze_handler(self):
-        pulze_path = self.open_file_browser(dir_mode=True, message="Select Pulze Repository")
+        pulze_path = self.open_file_browser(dir_mode=True,
+                                            message="Select Pulze Repository",
+                                            current_path=self._beancounter.pulze_path)
 
         if pulze_path is None:
             return
 
-        self._beancounter._pulze_repo = pulze_path
+        self._beancounter.pulze_path = pulze_path
         self.update_pulze_path(pulze_path)
         _log.info("Pulze Repository set to %s" % pulze_path.absolute())
 
@@ -1755,7 +1768,7 @@ class BeanCounterUI(QtW.QMainWindow):
         if db_path.suffix != ".xml":
             db_path = db_path.with_suffix(db_path.suffix + ".xml")
 
-        self._beancounter._database_path = db_path
+        self._beancounter.database_path = db_path
         self.update_database_path(db_path)
         _log.info("BeanCounter Database set to %s" % db_path.absolute())
 
@@ -1781,6 +1794,8 @@ class BeanCounterUI(QtW.QMainWindow):
             self._node_details_ui.close()
         if self._proj_details_ui is not None:
             self._proj_details_ui.close()
+
+        self._beancounter.shutdown()
 
         event.accept()
 
@@ -1812,25 +1827,36 @@ class BeanCounter(QObject):
         #                     App Setup
         # ---------------------------------------------------
 
+        # These will potentially be overwritten by the user settings, when it's loaded
+        # self._default_wattage = 200
+        # self._default_threads = 30
+        # self._default_ghz = 3.4
+        # self._power_cost = 0.16
+        self._default_wattage = 0
+        self._default_threads = 0
+        self._default_ghz = 0
+        self._power_cost = 0.0
+
+        self._projects = {}
+        self._pulze_path = None
+        self._database_path = None
+        self._database = None
+
+        self._load_settings()
+        self._config_nodes = {}
+        self._load_node_config()
+
         self._app = app
-        self._default_wattage = 200
-        self._default_threads = 30
-        self._default_ghz = 3.4
-        self._power_cost = 0.16
+        if compiled:
+            self._beancounter_directory = Path(os.path.expandvars("%LocalAppData%"), "BDF", "BeanCounter")
+        else:
+            self._beancounter_directory = Path("./").absolute()
         self._beancounter_ui = BeanCounterUI(self, app)
         self._beancounter_ui.scan_dir.connect(self.scan_dir)
         self.status_major.connect(self._beancounter_ui.status_major)
         self.status_minor.connect(self._beancounter_ui.status_minor)
         self.add_proj.connect(self._beancounter_ui.add_proj)
         self.sort_proj_list.connect(self._beancounter_ui.sort_proj_list)
-
-        self._projects = {}
-        self._pulze_repo = None
-        self._database_path = None
-        self._database = None
-
-        self._config_nodes = {}
-        self._load_node_config()
 
         self._beancounter_ui.show()
         # ---------------------------------------------------
@@ -1957,35 +1983,33 @@ class BeanCounter(QObject):
 
     # Saving / Loading
 
-    def _save_to_xml(self, save_default=False):
+    def _save_config_to_xml(self, save_default=False):
         """
-        This updates the internal node list and then saves it in an XML file.
+        This saves the current user settings to an XML file
         :param save_default: When True, save as the 'default' (backup) config
-        :return: Writes XML file at %LocalAppData%/BDF/Pumpkin
+        :return: Writes XML file at %LocalAppData%/BDF/BeanCounter
         """
 
         _log.info('Saving Config')
-        # Get all nodes in the GUI
-        node_list = self._get_node_list()
         # Set up empty XML ETree
-        cfg_tree = _ETree.ElementTree(_ETree.Element('ROOT'))
+        cfg_tree = ETree.ElementTree(ETree.Element("ROOT"))
         cfg_root = cfg_tree.getroot()
 
         # Save Settings
-        cfg_settings = _ETree.SubElement(cfg_root, "SETTINGS", {"auto_apply": str(self.opt_auto_apply)})
-        _ETree.SubElement(cfg_settings, 'LOG', {'verbosity': self._pumpkin_ui.verbosity})
-
-        # Iterate over Nodes
-        for node in node_list:
-            _ETree.SubElement(cfg_root, 'NODE', {'name': node.name, 'ip': node.ip})
+        cfg_paths = ETree.SubElement(cfg_root, "PATHS", {"pulze_path": str(self.pulze_path),
+                                                         "database_path": str(self.database_path)})
+        cfg_defaults = ETree.SubElement(cfg_root, "DEFAULTS", {"default_wattage": str(self.default_wattage),
+                                                               "power_cost": str(self.power_cost),
+                                                               "default_threads": str(self.default_threads),
+                                                               "default_ghz": str(self.default_ghz)})
 
         # XML Cleanup
         self._xml_indent(cfg_root)
 
         # Save to disk, adding to manifest if it's a new file
         # Set filename depending on save_default arg
-        cfg_name = "pumpkinConfig_default.xml" if save_default else "pumpkinConfig.xml"
-        cfg_path = Path(self._pumpkin_directory, cfg_name)
+        cfg_name = "beanCounter_settings_default.xml" if save_default else "beanCounter_settings.xml"
+        cfg_path = Path(self._beancounter_directory, cfg_name)
         add_to_manifest = False
         try:
             if not cfg_path.exists() and not save_default:
@@ -1998,11 +2022,11 @@ class BeanCounter(QObject):
             _log.exception('Unknown error while saving config to disk!')
             return
 
-        if add_to_manifest:
-            manifest_path = Path(self._pumpkin_directory, "pumpkin_client.man")
-            if manifest_path.exists():
-                with open(manifest_path, "a+") as manifest:
-                    manifest.write("\n\n#%s|%s" % ("CONFIG", cfg_path))
+        # if add_to_manifest:
+        #     manifest_path = Path(self._pumpkin_directory, "pumpkin_client.man")
+        #     if manifest_path.exists():
+        #         with open(manifest_path, "a+") as manifest:
+        #             manifest.write("\n\n#%s|%s" % ("CONFIG", cfg_path))
 
         _log.info('Config saved to %s' % cfg_path)
 
@@ -2018,13 +2042,13 @@ class BeanCounter(QObject):
         cfg_path = config
         try:
             _log.info("Checking for config file... [%s]" % cfg_path)
-            cfg = _ETree.parse(cfg_path)
+            cfg = ETree.parse(cfg_path)
 
         except IOError:
             _log.warning("Config file not found!")
             return None
 
-        except _ETree.ParseError:
+        except ETree.ParseError:
             _log.error("Config file is corrupt, and cannot be read!")
             timestamp = time.strftime("%y%m%d-%H%M", time.localtime())
             backup_filepath = "%s.%s.BAK" % (cfg_path, timestamp)
@@ -2047,6 +2071,64 @@ class BeanCounter(QObject):
         _log.info("Config loaded")
         return cfg
 
+    def _load_settings(self, path=None):
+        """
+        Loads the BeanCounter settings config file into memory.  If path is unspecified, try the default location.
+        :param path: Optional Path to the settings config to be loaded.
+        :type path: Path
+        :return: None
+        """
+
+        # TODO: Change to AppData dir
+        if path is None:
+            cfg_path = Path(os.path.expandvars("./beanCounter_settings.xml"))
+        else:
+            cfg_path = path
+
+        # Load the file into memory
+        cfg = self._load_from_xml(cfg_path)
+        cfg_root = cfg.getroot()
+
+        # Parse the settings
+        paths = {}
+        defaults = {}
+        _log.debug("Parsing settings...")
+        for child in cfg_root.findall("./*"):
+            if child.tag == "PATHS":
+                paths = child.attrib
+                continue
+            if child.tag == "DEFAULTS":
+                defaults = child.attrib
+                continue
+
+        # Paths
+        try:
+            self.pulze_path = Path(paths["pulze_path"])
+        except KeyError:
+            _log.warning("Unable to load Pulze Repository Path (pulze_path) from settings config")
+        try:
+            self.database_path = Path(paths["database_path"])
+        except KeyError:
+            _log.warning("Unable to load BeanCounter Database Path (database_path) from settings config")
+
+        # Default Settings
+        try:
+            self.default_wattage = defaults["default_wattage"]
+        except KeyError:
+            _log.warning("Unable to load Default Wattage (default_wattage) from settings config")
+        try:
+            self.power_cost = defaults["power_cost"]
+        except KeyError:
+            _log.warning("Unable to load Power Cost (power_cost) from settings config")
+        try:
+            self.default_threads = defaults["default_threads"]
+        except KeyError:
+            _log.warning("Unable to load Default CPU Threads (default_threads) from settings config")
+        try:
+            self.default_ghz = defaults["default_ghz"]
+        except KeyError:
+            _log.warning("Unable to load Default CPU Speed (default_ghz) from settings config")
+
     def _load_node_config(self, path=None):
         """
         Loads the node config file into memory.  If path is unspecified, try the default location.
@@ -2055,7 +2137,7 @@ class BeanCounter(QObject):
         :return: None
         """
 
-        # TODO: This shouldn't be hardcoded
+        # TODO: Change to AppData dir
         if path is None:
             cfg_path = Path(os.path.expandvars("./beanCounter_nodeConfig.xml"))
         else:
@@ -2134,6 +2216,16 @@ class BeanCounter(QObject):
             _log.exception("Error parsing config!")
             return
 
+    def shutdown(self):
+        """
+        Take care of anything we need to before returning to the UI's closeEvent, such as updating configs or the DB
+        :return: True
+        """
+        _log.info("Shutting down...")
+        self._save_config_to_xml()
+        _log.info("Done")
+        return True
+
     # XML Utilities
 
     def _xml_indent(self, el, depth=0):
@@ -2186,6 +2278,42 @@ class BeanCounter(QObject):
     # ---------------------------------------------------
     #                     Properties
     # ---------------------------------------------------
+
+    @property
+    def pulze_path(self):
+        return self._pulze_path
+
+    @pulze_path.setter
+    def pulze_path(self, path):
+        """
+        :type path: Path
+        :param path: Path to the Desired/Pulze/Repository
+        """
+        if not isinstance(path, Path):
+            _log.error("Expected type Path, but got %s" % type(path))
+            return
+
+        self._pulze_path = path
+        _log.info("Updated Pulze Path to [%s]" % os.path.expandvars(path))
+        self.status_minor.emit("Updated Pulze Path to [%s]" % os.path.expandvars(path))
+
+    @property
+    def database_path(self):
+        return self._database_path
+
+    @database_path.setter
+    def database_path(self, path):
+        """
+        :type path: Path
+        :param path: Path to the BeanCounter Database file
+        """
+        if not isinstance(path, Path):
+            _log.error("Expected type Path, but got %s" % type(path))
+            return
+
+        self._database_path = path
+        _log.info("Updated Database Path to [%s]" % os.path.expandvars(path))
+        self.status_minor.emit("Updated Database Path to [%s]" % os.path.expandvars(path))
 
     @property
     def projects(self):
