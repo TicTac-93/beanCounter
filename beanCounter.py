@@ -42,6 +42,7 @@ import threading
 import logging
 # import socket
 import time
+import yaml
 import json
 import sys
 import os
@@ -107,7 +108,7 @@ class Bean:
         self._job_path = job
         self._job_id = None
         self._name = None
-        self.proj = None
+        self._proj = None
         self._submitted = None
         self._completed = None
         self._render_time = None
@@ -170,11 +171,29 @@ class Bean:
 
     @property
     def job_id(self):
+        """
+        :rtype: str
+        """
         return self._job_id
 
     @property
     def name(self):
+        """
+        :rtype: str
+        """
         return self._name
+
+    @property
+    def proj(self):
+        """
+        :rtype: str
+        :return: The project code associated with this job
+        """
+        return self._proj
+
+    @proj.setter
+    def proj(self, project):
+        self._proj = str(project)
 
     @property
     def submitted(self):
@@ -368,6 +387,52 @@ class Bean:
         self._frame_count = frame_count
         self._frame_time_avg = (render_time // max(frame_count, 1))  # We'll definitely have cases where a job never ran
         # _log.debug("JOB %s | %d frames, %d / %d total/avg time" % (self.name, self.frame_count, self.render_time, self.frame_time))
+
+    def convert_to_xml(self):
+        """
+        Converts this Bean to an ETree XML element.
+        Paired with load_from_xml()
+        :rtype: ETree.Element
+        :return: XML Element
+        """
+
+        el = ETree.Element("JOB")
+
+        # Basic stats as attributes
+        el.set("job_path", str(self.job_path))
+        el.set("job_id", self.job_id)
+        el.set("job_name", self.name)
+        el.set("proj_name", self.proj)
+        el.set("submitted", str(self.submitted))
+        el.set("completed", str(self.completed))
+        el.set("render_time", str(self.render_time))
+        el.set("frame_time_avg", str(self.frame_time))
+        el.set("frame_count", str(self.frame_count))
+
+        # Node Config as sub-element
+        node_config = self.node_config
+        el_nc = ETree.SubElement(parent=el, tag="NODE_CONFIG")
+        for node in node_config.values():
+            el_node = ETree.SubElement(parent=el_nc, tag="NODE")
+            el_node.set("name", node["name"])
+            el_node.set("ip", node["ip"])
+            el_node.set("watts", str(node["watts"]))
+            el_node.set("threads", str(node["threads"]))
+            el_node.set("ghz", str(node["ghz"]))
+
+        # Node Stats as sub-element
+        node_stats = self.node_stats
+        el_stats = ETree.SubElement(parent=el, tag="NODE_STATS")
+        for node in node_stats.values():
+            el_node = ETree.SubElement(parent=el_stats, tag="NODE")
+            el_node.set("name", node["name"])
+            el_node.set("ip", node["ip"])
+            el_node.set("watts", str(node["watts"]))
+            el_node.set("threads", str(node["threads"]))
+            el_node.set("ghz", str(node["ghz"]))
+            el_node.set("frames", str(node["frames"]))
+            el_node.set("frame_count", str(node["frame_count"]))
+            el_node.set("time_total", str(node["time_total"]))
 
 
 class BeanProject:
@@ -2139,82 +2204,80 @@ class BeanCounter(QObject):
 
         # TODO: Change to AppData dir
         if path is None:
-            cfg_path = Path(os.path.expandvars("./beanCounter_nodeConfig.xml"))
+            cfg_path = Path(os.path.expandvars("./beanCounter_nodeConfig.yaml"))
         else:
             cfg_path = path
 
         # Load the file into memory
-        cfg = self._load_from_xml(cfg_path)
-        cfg_root = cfg.getroot()
+        with open(cfg_path) as file:
+            cfg = yaml.load(file, yaml.SafeLoader)
 
         # Parse the config
-        _log.debug("Parsing config...")
-        nodes = []
-        valid_on = None
-        try:
-            for tgt_node in cfg_root.findall("./*"):
+        _log.debug("Parsing node config...")
 
-                # Nodes
-                if tgt_node.tag == "NODE":
-                    node_name = tgt_node.attrib["name"]
-                    node_ip = tgt_node.attrib["ip"]
-                    try:
-                        node_watts = tgt_node.attrib["watts"]
-                        node_watts = int(node_watts.split(".")[0])
-                    except ValueError:
-                        _log.warning("Error reading wattage in config for node %s, should be a whole integer" % node_name)
-                        node_watts = self._default_wattage
-                    try:
-                        node_threads = int(tgt_node.attrib["threads"])
-                    except ValueError:
-                        _log.warning("Error reading threads in config for node %s, should be a whole integer" % node_name)
-                        node_threads = self._default_threads
-                    try:
-                        node_ghz = float(tgt_node.attrib["ghz"])
-                    except ValueError:
-                        _log.warning("Error reading GHz in config for node %s, should be a float or integer" % node_name)
-                        node_ghz = self._default_ghz
+        config_nodes = {}
+        for entry in cfg:
+            # Check Metadata (currently just the valid_on date)
+            try:
+                valid_on = int(entry["metadata"]["valid_on"])
+                if len(str(valid_on)) != 8:
+                    raise ValueError
+            except ValueError:
+                _log.warning("valid_on date is not a valid integer, should be YYYYMMDD!  Falling back to 20230609")
+            except KeyError:
+                _log.warning("No valid_on date set in this config!  Falling back to 20230609")
+                valid_on = 20230609
 
-                    nodes.append({"ip": node_ip,
-                                  "name": node_name,
-                                  "watts": node_watts,
-                                  "threads": node_threads,
-                                  "ghz": node_ghz})
-
-                    _log.debug("Loaded config for %s | %s / %d Watts / %d Threads @ %.1f GHz" % (node_name,
-                                                                                                 node_ip,
-                                                                                                 node_watts,
-                                                                                                 node_threads,
-                                                                                                 node_ghz))
+            # Check Nodes
+            nodes = []
+            for node in entry["nodes"]:
+                # IP
+                try:
+                    node_ip = str(node["ip"])
+                except(ValueError, KeyError):
+                    # No point saving a config for a node we can't map
+                    _log.warning("Config entry missing node IP!!  Skipping")
                     continue
 
-                # Metadata
-                elif tgt_node.tag == "METADATA":
-                    try:
-                        valid_on = tgt_node.attrib["valid_on"]
-                        valid_on = int(valid_on)
-                    except ValueError:
-                        _log.warning("valid_on (%s) is not an integer, it must be in YYYYMMDD format!" % valid_on)
+                # NAME
+                try:
+                    node_name = str(node["name"])
+                except(ValueError, KeyError):
+                    _log.warning("Error reading name of %s, will fall back on IP" % node_ip)
+                    node_name = node_ip
 
-            # Validate valid_on
-            if len(str(valid_on)) != 8:
-                _log.warning(
-                    "The valid_on date in this config file must be in YYYYMMDD format!  Falling back to default (20230609)")
-                valid_on = 20230609
-            elif valid_on is None:
-                _log.warning("No valid_on date set in this config, falling back to default (20230609)")
-                valid_on = 20230609
+                # WATTS
+                try:
+                    node_watts = int(node["watts"])
+                except(ValueError, KeyError):
+                    _log.warning("Error reading wattage in config for node %s, should be a whole integer" % node_name)
+                    node_watts = self._default_wattage
 
-            config_nodes = {}
+                # THREADS
+                try:
+                    node_threads = int(node["threads"])
+                except(ValueError, KeyError):
+                    _log.warning("Error reading threads in config for node %s, should be a whole integer" % node_name)
+                    node_threads = self._default_threads
+
+                # GHZ
+                try:
+                    node_ghz = float(node["ghz"])
+                except(ValueError, KeyError):
+                    _log.warning("Error reading GHz in config for node %s, should be a float or integer" % node_name)
+                    node_ghz = self._default_ghz
+
+                nodes.append({"ip": node_ip,
+                              "name": node_name,
+                              "watts": node_watts,
+                              "threads": node_threads,
+                              "ghz": node_ghz})
+
             for node in nodes:
                 config_nodes[node["ip"]] = node
 
             self._config_nodes[valid_on] = config_nodes
             _log.info("Parsed config information for %d nodes, valid from %d" % (len(nodes), valid_on))
-
-        except Exception:
-            _log.exception("Error parsing config!")
-            return
 
     def shutdown(self):
         """
