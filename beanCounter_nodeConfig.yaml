@@ -1,0 +1,113 @@
+# A new entry should be made to configs whenever the state of the farm changes
+# EG, a new node is added or IP addresses are changed
+
+#
+# === EXAMPLE ENTRY ===
+# YAML is dependant on indentation, so pay attention to that!
+# This example is spaced correctly if you remove the comment hashtags
+#
+#- metadata:
+#    valid_on: YYYYMMDD
+#
+#  nodes:
+#    - name: "NODE_01"
+#      ip: "xxx.xxx.xxx.xxx"
+#      watts: 123
+#      threads: 45
+#      ghz: 6.7
+#
+#    - name: "NODE_02"
+#      ip: "xxx.xxx.xxx.xxx"
+#      watts: 123
+#      threads: 45
+#      ghz: 6.7
+
+
+  # VALID_ON: This config will apply to jobs that ran AFTER this date, in YYYYMMDD format
+  # Older jobs will fall-back on the farm average settings
+- metadata:
+    valid_on: 20230609
+
+  # NAME: The name of the node (duh).  It's used both for display in the UI as well as organizing stored data
+  # IP: The node's IPv4 address.  It's used in conjunction with NAME for display and organization
+  # WATTS: The power draw of the node when rendering.  This should be an integer
+  # THREADS: The number of threads the node has.  It's used in calculating GHz Hours
+  # GHZ: The speed of the node's CPU.  It's used in calculating GHz Hours
+  nodes:
+    - name: "BRDF01R05"
+      ip: "192.168.168.105"
+      watts: 150
+      threads: 12
+      ghz: 3.3
+
+    - name: "BRDF01R06"
+      ip: "192.168.168.106"
+      watts: 150
+      threads: 12
+      ghz: 3.3
+
+    - name: "BRDF01R09"
+      ip: "192.168.168.109"
+      watts: 130
+      threads: 12
+      ghz: 4.3
+
+    - name: "BRDF01R10"
+      ip: "192.168.168.110"
+      watts: 120
+      threads: 16
+      ghz: 3.7
+
+    - name: "BRDF01R11"
+      ip: "192.168.168.111"
+      watts: 120
+      threads: 16
+      ghz: 3.7
+
+    - name: "BRDF01R12"
+      ip: "192.168.168.112"
+      watts: 200
+      threads: 32
+      ghz: 3.4
+
+    - name: "BRDF01R13"
+      ip: "192.168.168.113"
+      watts: 200
+      threads: 32
+      ghz: 3.4
+
+    - name: "BRDF01R14"
+      ip: "192.168.168.114"
+      watts: 200
+      threads: 32
+      ghz: 3.4
+
+    - name: "BRDF01R15"
+      ip: "192.168.168.115"
+      watts: 200
+      threads: 32
+      ghz: 3.4
+
+    - name: "BRDF01R16"
+      ip: "192.168.168.116"
+      watts: 270
+      threads: 48
+      ghz: 3.0
+
+    - name: "BRDF01R17"
+      ip: "192.168.168.117"
+      watts: 270
+      threads: 48
+      ghz: 3.0
+
+    - name: "BRDF01R18"
+      ip: "192.168.168.118"
+      watts: 270
+      threads: 48
+      ghz: 3.0
+
+    - name: "BRDF01R19"
+      ip: "192.168.168.119"
+      watts: 270
+      threads: 48
+      ghz: 3.0

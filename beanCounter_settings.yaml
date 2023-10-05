@@ -1,0 +1,9 @@
+paths:
+  pulze_path: "D:\Josh\Documents\_BDF\Dev\python\beanCounter\testDir\PulzeRepository"
+  database_path: "D:\Josh\Documents\_BDF\Dev\python\beanCounter\testDatabase_01.xml"
+
+defaults:
+  default_wattage: 200
+  power_cost: 0.16
+  default_threads: 30
+  default_ghz: 3.4
