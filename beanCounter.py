@@ -1906,16 +1906,16 @@ class BeanCounter(QObject):
         self._pulze_path = None
         self._database_path = None
         self._database = None
+        if compiled:
+            self._beancounter_directory = Path(os.path.expandvars("%LocalAppData%"), "BDF", "BeanCounter")
+        else:
+            self._beancounter_directory = Path("./").absolute()
 
         self._load_settings()
         self._config_nodes = {}
         self._load_node_config()
 
         self._app = app
-        if compiled:
-            self._beancounter_directory = Path(os.path.expandvars("%LocalAppData%"), "BDF", "BeanCounter")
-        else:
-            self._beancounter_directory = Path("./").absolute()
         self._beancounter_ui = BeanCounterUI(self, app)
         self._beancounter_ui.scan_dir.connect(self.scan_dir)
         self.status_major.connect(self._beancounter_ui.status_major)
@@ -2048,38 +2048,38 @@ class BeanCounter(QObject):
 
     # Saving / Loading
 
-    def _save_config_to_xml(self, save_default=False):
+    def _save_settings(self, save_default=False):
         """
-        This saves the current user settings to an XML file
+        This saves the current user settings to a YAML file
         :param save_default: When True, save as the 'default' (backup) config
-        :return: Writes XML file at %LocalAppData%/BDF/BeanCounter
         """
 
         _log.info('Saving Config')
-        # Set up empty XML ETree
-        cfg_tree = ETree.ElementTree(ETree.Element("ROOT"))
-        cfg_root = cfg_tree.getroot()
 
-        # Save Settings
-        cfg_paths = ETree.SubElement(cfg_root, "PATHS", {"pulze_path": str(self.pulze_path),
-                                                         "database_path": str(self.database_path)})
-        cfg_defaults = ETree.SubElement(cfg_root, "DEFAULTS", {"default_wattage": str(self.default_wattage),
-                                                               "power_cost": str(self.power_cost),
-                                                               "default_threads": str(self.default_threads),
-                                                               "default_ghz": str(self.default_ghz)})
+        # Get Settings
+        cfg = {"paths": {},
+               "defaults": {}}
 
-        # XML Cleanup
-        self._xml_indent(cfg_root)
+        # Must convert these to Strings before they can be written, safe_dump will not attempt to serialize complex objs
+        cfg["paths"]["pulze_path"] = str(self.pulze_path)
+        cfg["paths"]["database_path"] = str(self.database_path)
+
+        # These should already be ints or floats
+        cfg["defaults"]["default_wattage"] = self.default_wattage
+        cfg["defaults"]["power_cost"] = self.power_cost
+        cfg["defaults"]["default_threads"] = self.default_threads
+        cfg["defaults"]["default_ghz"] = self.default_ghz
 
         # Save to disk, adding to manifest if it's a new file
         # Set filename depending on save_default arg
-        cfg_name = "beanCounter_settings_default.xml" if save_default else "beanCounter_settings.xml"
+        cfg_name = "beanCounter_settings_default.yaml" if save_default else "beanCounter_settings.yaml"
         cfg_path = Path(self._beancounter_directory, cfg_name)
         add_to_manifest = False
         try:
             if not cfg_path.exists() and not save_default:
                 add_to_manifest = True
-            cfg_tree.write(cfg_path)
+            with open(file=cfg_path, mode="w") as file:
+                yaml.safe_dump(data=cfg, stream=file)
         except IOError:
             _log.exception('Unable to write config to disk!')
             return
@@ -2095,47 +2095,6 @@ class BeanCounter(QObject):
 
         _log.info('Config saved to %s' % cfg_path)
 
-    @staticmethod
-    def _load_from_xml(config):
-        """
-        This tries to open the specified config file, returning an ElementTree object
-        :param config: Path to the file to load
-        :type config: Path
-        :return: ElementTree
-        """
-
-        cfg_path = config
-        try:
-            _log.info("Checking for config file... [%s]" % cfg_path)
-            cfg = ETree.parse(cfg_path)
-
-        except IOError:
-            _log.warning("Config file not found!")
-            return None
-
-        except ETree.ParseError:
-            _log.error("Config file is corrupt, and cannot be read!")
-            timestamp = time.strftime("%y%m%d-%H%M", time.localtime())
-            backup_filepath = "%s.%s.BAK" % (cfg_path, timestamp)
-            try:
-                # Try to append config with timestamp - if we can't, that's because we backed up within the last minute
-                # and it should be safe to just delete current corrupt config.
-                os.rename(cfg_path, backup_filepath)
-                _log.info("Config backed up to %s" % backup_filepath)
-            except OSError:
-                _log.warning("Unable to back up config - A file already exists with this timestamp!")
-                os.remove(cfg_path)
-
-            return None
-
-        except Exception as e:
-            _log.exception("Unknown error while reading config file", e)
-            return None
-
-        # If we made it here, then we've successfully loaded our XML config :tada:
-        _log.info("Config loaded")
-        return cfg
-
     def _load_settings(self, path=None):
         """
         Loads the BeanCounter settings config file into memory.  If path is unspecified, try the default location.
@@ -2144,55 +2103,67 @@ class BeanCounter(QObject):
         :return: None
         """
 
-        # TODO: Change to AppData dir
         if path is None:
-            cfg_path = Path(os.path.expandvars("./beanCounter_settings.xml"))
+            cfg_path = Path(self._beancounter_directory, "beanCounter_settings.yaml")
         else:
             cfg_path = path
 
         # Load the file into memory
-        cfg = self._load_from_xml(cfg_path)
-        cfg_root = cfg.getroot()
+        _log.info("Loading settings file [%s]" % cfg_path)
+        with open(cfg_path) as file:
+            cfg = yaml.safe_load(file)
 
         # Parse the settings
-        paths = {}
-        defaults = {}
         _log.debug("Parsing settings...")
-        for child in cfg_root.findall("./*"):
-            if child.tag == "PATHS":
-                paths = child.attrib
-                continue
-            if child.tag == "DEFAULTS":
-                defaults = child.attrib
-                continue
+        try:
+            paths = cfg["paths"]
+        except KeyError:
+            _log.warning("Could not load any Paths from settings file!")
+            paths = None
+
+        try:
+            defaults = cfg["defaults"]
+        except KeyError:
+            _log.warning("Could not load any defaults from settings file!")
+            defaults = None
 
         # Paths
-        try:
-            self.pulze_path = Path(paths["pulze_path"])
-        except KeyError:
-            _log.warning("Unable to load Pulze Repository Path (pulze_path) from settings config")
-        try:
-            self.database_path = Path(paths["database_path"])
-        except KeyError:
-            _log.warning("Unable to load BeanCounter Database Path (database_path) from settings config")
+        if paths is not None:
+            try:
+                self.pulze_path = Path(paths["pulze_path"])
+            except(KeyError, ValueError):
+                _log.warning("Could not load path to Pulze Repository from settings file!")
+
+            try:
+                self.database_path = Path(paths["database_path"])
+            except(KeyError, ValueError):
+                _log.warning("Could not load path to BeanCounter Database from settings file!")
 
         # Default Settings
-        try:
-            self.default_wattage = defaults["default_wattage"]
-        except KeyError:
-            _log.warning("Unable to load Default Wattage (default_wattage) from settings config")
-        try:
-            self.power_cost = defaults["power_cost"]
-        except KeyError:
-            _log.warning("Unable to load Power Cost (power_cost) from settings config")
-        try:
-            self.default_threads = defaults["default_threads"]
-        except KeyError:
-            _log.warning("Unable to load Default CPU Threads (default_threads) from settings config")
-        try:
-            self.default_ghz = defaults["default_ghz"]
-        except KeyError:
-            _log.warning("Unable to load Default CPU Speed (default_ghz) from settings config")
+        if defaults is not None:
+            # WATTS
+            try:
+                self.default_wattage = defaults["default_wattage"]
+            except(KeyError, ValueError):
+                _log.warning("Error reading default wattage from settings file, should be an integer!")
+
+            # POWER COST
+            try:
+                self.power_cost = defaults["power_cost"]
+            except(KeyError, ValueError):
+                _log.warning("Error reading the cost of power from settings file, should be a float or integer!")
+
+            # THREADS
+            try:
+                self.default_threads = defaults["default_threads"]
+            except(KeyError, ValueError):
+                _log.warning("Error reading default threads from settings file, should be an integer!")
+
+            # GHZ
+            try:
+                self.default_ghz = defaults["default_ghz"]
+            except(KeyError, ValueError):
+                _log.warning("Error reading default CPU speed from settings file, should be a float or integer!")
 
     def _load_node_config(self, path=None):
         """
@@ -2202,12 +2173,12 @@ class BeanCounter(QObject):
         :return: None
         """
 
-        # TODO: Change to AppData dir
         if path is None:
-            cfg_path = Path(os.path.expandvars("./beanCounter_nodeConfig.yaml"))
+            cfg_path = Path(self._beancounter_directory, "beanCounter_nodeConfig.yaml")
         else:
             cfg_path = path
 
+        _log.info("Loading node config file [%s]" % cfg_path)
         # Load the file into memory
         with open(cfg_path) as file:
             cfg = yaml.load(file, yaml.SafeLoader)
@@ -2224,6 +2195,7 @@ class BeanCounter(QObject):
                     raise ValueError
             except ValueError:
                 _log.warning("valid_on date is not a valid integer, should be YYYYMMDD!  Falling back to 20230609")
+                valid_on = 20230609
             except KeyError:
                 _log.warning("No valid_on date set in this config!  Falling back to 20230609")
                 valid_on = 20230609
@@ -2285,58 +2257,9 @@ class BeanCounter(QObject):
         :return: True
         """
         _log.info("Shutting down...")
-        self._save_config_to_xml()
+        self._save_settings()
         _log.info("Done")
         return True
-
-    # XML Utilities
-
-    def _xml_indent(self, el, depth=0):
-        """
-        Formats an XML ETree with newlines and indents.
-        :param el: Root element of XML tree.
-        :param depth: Used for recursive calls, stores depth in tree.
-        :return: None - Operates on existing tree.
-        """
-        # Prep newline and indent for child elements
-        i = "\n" + depth * "\t"
-
-        if len(el):
-            # Add newline and additional indent before sub-elements
-            if el.text:
-                el.text = el.text + i + "\t"
-            else:
-                el.text = i + "\t"
-
-            # Add newline after closing tag
-            el.tail = i
-            # Use same variable so that the last element in loop will remain accessible
-            for el in el:
-                self._xml_indent(el, depth + 1)
-            # Done looping, de-indent the last child element in the loop
-            el.tail = i
-
-        # If there aren't sub-elements, just add a newline
-        else:
-            el.text = ""
-            if not el.tail or not el.tail.strip():
-                el.tail = i
-
-    # noinspection PyMethodMayBeStatic
-    def _xml_get_bool(self, bool_input):
-        """
-        Takes a string or int input, and returns a boolean value.
-        Acceptable inputs are True, False, 1, 0, case insensitive.
-        :param bool_input:
-        :return: Boolean
-        """
-        # Normalize the input to be uppercase
-        bool_input = str(bool_input).upper()
-
-        if bool_input == "TRUE" or bool_input == "1":
-            return True
-        else:
-            return False
 
     # ---------------------------------------------------
     #                     Properties
