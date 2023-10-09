@@ -1825,13 +1825,13 @@ class BeanCounterUI(QtW.QMainWindow):
         _log.info("Pulze Repository set to %s" % pulze_path.absolute())
 
     def _browse_db_handler(self):
-        db_path = self.open_file_browser(message="Select existing BeanCounter database, or create a new one", sel_filter="BeanCounter Database (*.xml)")
+        db_path = self.open_file_browser(message="Select existing BeanCounter database, or create a new one", sel_filter="BeanCounter Database (*.yaml)")
 
         if db_path is None:
             return
 
-        if db_path.suffix != ".xml":
-            db_path = db_path.with_suffix(db_path.suffix + ".xml")
+        if db_path.suffix != ".yaml":
+            db_path = db_path.with_suffix(db_path.suffix + ".yaml")
 
         self._beancounter.database_path = db_path
         self.update_database_path(db_path)
