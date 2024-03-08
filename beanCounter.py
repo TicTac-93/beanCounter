@@ -1315,6 +1315,7 @@ class BeanCounterUI(QtW.QMainWindow):
     """
 
     scan_dir = Signal(Path)
+    scan_dir = Signal()
 
     def __init__(self, beancounter, app, parent=None):
         """
@@ -1803,7 +1804,7 @@ class BeanCounterUI(QtW.QMainWindow):
         self._btn_scan.setDisabled(True)
         self._btn_scan.hide()
         # self._proj_scrollarea.show()
-        self.scan_dir.emit(Path(r".\testDir\PulzeRepository"))
+        self.scan_dir.emit()
 
     def _list_ui_projects(self):
         count = self._proj_scroll_layout.count()
@@ -1931,12 +1932,15 @@ class BeanCounter(QObject):
     #                   Methods / Slots
     # ---------------------------------------------------
 
-    def scan_dir(self, path):
+    def scan_dir(self, path=None):
         """
         Runs _scan_dir() in a thread
         :type path: Path
-        :param path: Path to the PulzeRepository directory to be scanned
+        :param path: Path to the PulzeRepository directory to be scanned.  If specified, override the path in memory.
         """
+
+        if path is None:
+            path = self.pulze_path
 
         thread_name = "SCAN_DIR"
         thread = threading.Thread(target=self._scan_dir, args=(path,), name=thread_name)
