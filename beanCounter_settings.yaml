@@ -1,8 +1,8 @@
 defaults:
   default_ghz: 3.4
   default_threads: 30
-  default_wattage: 400
+  default_wattage: 600
   power_cost: 0.16
 paths:
-  database_path: D:\Josh\Documents\_BDF\Dev\python\beanCounter\beanCounter_database_01.yaml
-  pulze_path: D:\Josh\Documents\_BDF\Dev\python\beanCounter\testDir\PulzeRepository
+  database_path: D:\Josh\Documents\_BDF\Dev\python\beanCounter\beanCounter_database_01.xml
+  pulze_path: D:\Josh\Documents\_BDF\Dev\python\beanCounter\testDir\pulze_archive_240308

@@ -110,13 +110,13 @@
       ip: 192.168.168.120
       watts: 300
       threads: 32
-      ghz: 4.9
+      ghz: 4.5
 
     - name: BRDF01R21
       ip: 192.168.168.121
       watts: 300
       threads: 32
-      ghz: 4.9
+      ghz: 4.5
 
 
   # VALID_ON: This config will apply to jobs that ran AFTER this date, in YYYYMMDD format

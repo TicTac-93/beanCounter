@@ -123,6 +123,7 @@ class Bean:
 
         self._job_id = data["id"]
         self._name = data["name"]
+        # TODO: Pulze was generating erroneous project codes for a while -- if this doesn't match the .max file prefix we should flag it for user consideration
         self.proj = data["metadata"]["project"]["number"]
         self.submitted = data["time"]["submited"]  # This typo appears in the JSON files
         self.completed = data["time"]["end"]
@@ -130,6 +131,7 @@ class Bean:
         # Pick the newest, valid node config
         # Use the submission date, since "completed" will be 0 if the job did not actually complete
         job_date = int(time.strftime("%Y%m%d", time.localtime(self.submitted)))
+        # Config keys should be in YYYYMMDD format, we can sort them ascending so that our check returns the config from when the job ran
         config_dates = list(node_configs.keys())
         config_dates.sort(reverse=True)
         for valid_on in config_dates:
@@ -139,7 +141,7 @@ class Bean:
                 break
         # TODO: Handle cases where no valid config exists?
         if self._node_config is None:
-            # Load default
+            # This may be totally superfluous given how we're handling missing configs elsewhere.  Give it a good check
             pass
 
         # In a perfect world we could trust the aggregated statistics in Pulze, but they're often missing (zeroed)
@@ -396,43 +398,53 @@ class Bean:
         :return: XML Element
         """
 
+        # NOTE: The order that attributes are set determines the order they are written in the XML doc
+        # This has been ordered to aid in human readability, in the event of database corruption
+
         el = ETree.Element("JOB")
 
         # Basic stats as attributes
-        el.set("job_path", str(self.job_path))
-        el.set("job_id", self.job_id)
         el.set("job_name", self.name)
-        el.set("proj_name", self.proj)
+        el.set("job_id", self.job_id)
         el.set("submitted", str(self.submitted))
         el.set("completed", str(self.completed))
         el.set("render_time", str(self.render_time))
         el.set("frame_time_avg", str(self.frame_time))
         el.set("frame_count", str(self.frame_count))
-
-        # Node Config as sub-element
-        node_config = self.node_config
-        el_nc = ETree.SubElement(parent=el, tag="NODE_CONFIG")
-        for node in node_config.values():
-            el_node = ETree.SubElement(parent=el_nc, tag="NODE")
-            el_node.set("name", node["name"])
-            el_node.set("ip", node["ip"])
-            el_node.set("watts", str(node["watts"]))
-            el_node.set("threads", str(node["threads"]))
-            el_node.set("ghz", str(node["ghz"]))
+        el.set("proj_name", self.proj)
+        el.set("job_path", str(self.job_path))
 
         # Node Stats as sub-element
         node_stats = self.node_stats
-        el_stats = ETree.SubElement(parent=el, tag="NODE_STATS")
+        el_stats = ETree.SubElement(el, "NODE_STATS")
         for node in node_stats.values():
-            el_node = ETree.SubElement(parent=el_stats, tag="NODE")
-            el_node.set("name", node["name"])
+            el_node = ETree.SubElement(el_stats, "NODE")
+
+            # Some of these depend on what was in the nodeConfig, and may be missing.  Hence the try statements
             el_node.set("ip", node["ip"])
-            el_node.set("watts", str(node["watts"]))
-            el_node.set("threads", str(node["threads"]))
-            el_node.set("ghz", str(node["ghz"]))
-            el_node.set("frames", str(node["frames"]))
             el_node.set("frame_count", str(node["frame_count"]))
             el_node.set("time_total", str(node["time_total"]))
+
+            try:
+                el_node.set("name", node["name"])
+            except KeyError:
+                pass
+            try:
+                el_node.set("watts", str(node["watts"]))
+            except KeyError:
+                pass
+            try:
+                el_node.set("threads", str(node["threads"]))
+            except KeyError:
+                pass
+            try:
+                el_node.set("ghz", str(node["ghz"]))
+            except KeyError:
+                pass
+
+            el_node.set("frames", str(node["frames"]))
+
+        return el
 
 
 class BeanProject:
@@ -448,7 +460,7 @@ class BeanProject:
         self.widget = None
 
         self.name = name
-        self.description = None
+        self.description = ""
         self._jobs = {}
         self._job_count = 0
         self._time_start = None
@@ -568,6 +580,33 @@ class BeanProject:
         self._time_avg = time_avg
 
         self._stats_ready = True
+
+    def convert_to_xml(self):
+        """
+        Converts this BeanProject to an ETree XML element.
+        Paired with load_from_xml()
+        :rtype: ETree.Element
+        :return: XML Element
+        """
+
+        el = ETree.Element("PROJECT")
+
+        # Basic stats as attributes
+        el.set("proj_name", str(self.name))
+        el.set("proj_description", str(self.description))
+        el.set("proj_job_count", str(self.job_count))
+        el.set("proj_time_start", str(self.time_start))
+        el.set("proj_time_end", str(self.time_end))
+        el.set("proj_time_farm", str(self.time_farm))
+        el.set("proj_time_avg", str(self.time_avg))
+
+        # Jobs as sub-elements
+        jobs = self.jobs
+        el_jobs = ETree.SubElement(el, "JOBS")
+        for job in jobs.values():
+            el_jobs.append(job.convert_to_xml())
+
+        return el
 
 
 # ------------------------------
@@ -1316,6 +1355,7 @@ class BeanCounterUI(QtW.QMainWindow):
 
     scan_dir = Signal(Path)
     scan_dir = Signal()
+    export_db = Signal()
 
     def __init__(self, beancounter, app, parent=None):
         """
@@ -1373,6 +1413,10 @@ class BeanCounterUI(QtW.QMainWindow):
 
         self._btn_count = QtW.QPushButton("Count Beans ->")
 
+        # Archive
+        # ---------------------------------------------------
+        self._btn_export = QtW.QPushButton("Export to XML")
+
         # Settings
         # ---------------------------------------------------
         lbl_settings_paths = QtW.QLabel("Paths")
@@ -1409,14 +1453,14 @@ class BeanCounterUI(QtW.QMainWindow):
         layout.setObjectName("mainLayout")
         self._status_bar.addWidget(self._status_major)
 
-        archive_layout = QtW.QHBoxLayout()
-        archive_layout.addWidget(lbl_archive)
-        archive_layout.addWidget(self._le_path_pulze)
-        db_layout = QtW.QHBoxLayout()
-        db_layout.addWidget(lbl_db)
-        db_layout.addWidget(self._le_path_db)
-        layout.addLayout(archive_layout)
-        layout.addLayout(db_layout)
+        lbl_repo_layout = QtW.QHBoxLayout()
+        lbl_repo_layout.addWidget(lbl_archive)
+        lbl_repo_layout.addWidget(self._le_path_pulze)
+        lbl_bcdb_layout = QtW.QHBoxLayout()
+        lbl_bcdb_layout.addWidget(lbl_db)
+        lbl_bcdb_layout.addWidget(self._le_path_db)
+        layout.addLayout(lbl_repo_layout)
+        layout.addLayout(lbl_bcdb_layout)
 
         layout.addWidget(self._tab_widget)
         layout.addWidget(self._status_bar)
@@ -1442,6 +1486,14 @@ class BeanCounterUI(QtW.QMainWindow):
         # proj_controls_layout.addStretch()
         # proj_controls_layout.addWidget(self._btn_count)
         # layout.addLayout(proj_controls_layout)
+
+        # Archive Layout
+        # ---------------------------------------------------
+        db_layout = QtW.QVBoxLayout()
+
+        db_layout.addWidget(self._btn_export)
+
+        self._page_database.setLayout(db_layout)
 
         # Settings Layout
         # ---------------------------------------------------
@@ -1603,6 +1655,8 @@ class BeanCounterUI(QtW.QMainWindow):
 
         self._btn_scan.pressed.connect(self._scan_dir_handler)
         self._btn_count.pressed.connect(self._list_ui_projects)
+
+        self._btn_export.pressed.connect(self._export_db_handler)
 
         self._btn_browse_pulze.pressed.connect(self._browse_pulze_handler)
         self._btn_browse_db.pressed.connect(self._browse_db_handler)
@@ -1806,6 +1860,14 @@ class BeanCounterUI(QtW.QMainWindow):
         # self._proj_scrollarea.show()
         self.scan_dir.emit()
 
+    @Slot()
+    def scan_dir_reset(self):
+        self._btn_scan.show()
+        self._btn_scan.setDisabled(False)
+
+    def _export_db_handler(self):
+        self.export_db.emit()
+
     def _list_ui_projects(self):
         count = self._proj_scroll_layout.count()
         widgets = []
@@ -1826,13 +1888,13 @@ class BeanCounterUI(QtW.QMainWindow):
         _log.info("Pulze Repository set to %s" % pulze_path.absolute())
 
     def _browse_db_handler(self):
-        db_path = self.open_file_browser(message="Select existing BeanCounter database, or create a new one", sel_filter="BeanCounter Database (*.yaml)")
+        db_path = self.open_file_browser(message="Select existing BeanCounter database, or create a new one", sel_filter="BeanCounter Database (*.xml)")
 
         if db_path is None:
             return
 
-        if db_path.suffix != ".yaml":
-            db_path = db_path.with_suffix(db_path.suffix + ".yaml")
+        if db_path.suffix != ".xml":
+            db_path = db_path.with_suffix(db_path.suffix + ".xml")
 
         self._beancounter.database_path = db_path
         self.update_database_path(db_path)
@@ -1875,6 +1937,8 @@ class BeanCounter(QObject):
     status_minor = Signal(str)
     add_proj = Signal(BeanProject)
     sort_proj_list = Signal()
+    scan_dir_failed = Signal()
+    scan_dir_changed = Signal()
 
     def __init__(self, app):
         super().__init__()
@@ -1900,8 +1964,9 @@ class BeanCounter(QObject):
         # self._power_cost = 0.16
         self._default_wattage = 0
         self._default_threads = 0
-        self._default_ghz = 0
+        self._default_ghz = 0.0
         self._power_cost = 0.0
+        self._config_nodes = {}
 
         self._projects = {}
         self._pulze_path = None
@@ -1913,12 +1978,14 @@ class BeanCounter(QObject):
             self._beancounter_directory = Path("./").absolute()
 
         self._load_settings()
-        self._config_nodes = {}
         self._load_node_config()
 
         self._app = app
         self._beancounter_ui = BeanCounterUI(self, app)
         self._beancounter_ui.scan_dir.connect(self.scan_dir)
+        self._beancounter_ui.export_db.connect(self.export_database)
+        self.scan_dir_failed.connect(self._beancounter_ui.scan_dir_reset)
+        self.scan_dir_changed.connect(self._beancounter_ui.scan_dir_reset)
         self.status_major.connect(self._beancounter_ui.status_major)
         self.status_minor.connect(self._beancounter_ui.status_minor)
         self.add_proj.connect(self._beancounter_ui.add_proj)
@@ -1955,6 +2022,11 @@ class BeanCounter(QObject):
         pulze_dir = path
         archive_dir = pulze_dir / r"jobs\archive"
         self._projects = {}
+        if not archive_dir.exists():
+            _log.error("The specified Pulze Repository does not have an archive!")
+            self.status_minor.emit("Could not find Pulze Job Archive!")
+            self.scan_dir_failed.emit()
+            return
 
         scan_dir_start = time.perf_counter()
 
@@ -2255,6 +2327,30 @@ class BeanCounter(QObject):
             self._config_nodes[valid_on] = config_nodes
             _log.info("Parsed config information for %d nodes, valid from %d" % (len(nodes), valid_on))
 
+    def export_database(self):
+        """
+        TEMP
+        Writes the currently scanned projects and jobs to an XML file, based on the user's BeanCounter Database setting
+        """
+
+        # TODO: Make sure ETree will handle escaping invalid XML chars (< > & ' ")
+
+        _log.info("Converting projects to XML...")
+
+        db_tree = ETree.ElementTree(ETree.Element("BEANCOUNTER_DATABASE"))
+        db_root = db_tree.getroot()
+        el_projects = ETree.SubElement(db_root, "PROJECTS")
+        for project in self.projects.values():
+            el_projects.append(project.convert_to_xml())
+
+        _log.info("Done.")
+
+        self._xml_indent(db_root)
+
+        db_tree.write(self.database_path)
+
+        _log.info("Database saved to %s" % self.database_path)
+
     def shutdown(self):
         """
         Take care of anything we need to before returning to the UI's closeEvent, such as updating configs or the DB
@@ -2264,6 +2360,39 @@ class BeanCounter(QObject):
         self._save_settings()
         _log.info("Done")
         return True
+
+    # XML Utilities
+
+    def _xml_indent(self, el, depth=0):
+        """
+        Formats an XML ETree with newlines and indents.
+        :param el: Root element of XML tree.
+        :param depth: Used for recursive calls, stores depth in tree.
+        :return: None - Operates on existing tree.
+        """
+        # Prep newline and indent for child elements
+        i = "\n" + depth * "\t"
+
+        if len(el):
+            # Add newline and additional indent before sub-elements
+            if el.text:
+                el.text = el.text + i + "\t"
+            else:
+                el.text = i + "\t"
+
+            # Add newline after closing tag
+            el.tail = i
+            # Use same variable so that the last element in loop will remain accessible
+            for el in el:
+                self._xml_indent(el, depth + 1)
+            # Done looping, de-indent the last child element in the loop
+            el.tail = i
+
+        # If there aren't sub-elements, just add a newline
+        else:
+            el.text = ""
+            if not el.tail or not el.tail.strip():
+                el.tail = i
 
     # ---------------------------------------------------
     #                     Properties
@@ -2286,6 +2415,13 @@ class BeanCounter(QObject):
         self._pulze_path = path
         _log.info("Updated Pulze Path to [%s]" % os.path.expandvars(path))
         self.status_minor.emit("Updated Pulze Path to [%s]" % os.path.expandvars(path))
+
+        # Clear the Projects list, both internally and in the GUI
+        for proj in self.projects.values():
+            self._beancounter_ui.remove_proj(proj)
+        self._projects = {}
+
+        self.scan_dir_changed.emit()
 
     @property
     def database_path(self):
