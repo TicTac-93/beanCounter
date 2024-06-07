@@ -75,7 +75,7 @@ version = "DEV" if not compiled else "0.1"
 
 def ms_to_seconds(value):
     """
-    Converts milliseconds to whole seconds, min 1
+    Converts milliseconds to whole seconds, min 0
     :type value: int
     :return type: int
     """
@@ -86,7 +86,7 @@ def ms_to_seconds(value):
     if len(str(value)) > 3:
         return int(str(value)[:-3])
     else:
-        return 1
+        return 0
 
 
 # ------------------------------
@@ -139,10 +139,8 @@ class Bean:
                 self._node_config = node_configs[valid_on]
                 # _log.debug("Using node config from %d" % valid_on)
                 break
-        # TODO: Handle cases where no valid config exists?
-        if self._node_config is None:
-            # This may be totally superfluous given how we're handling missing configs elsewhere.  Give it a good check
-            pass
+
+            # We don't need to worry about a fallback here, if the data is missing then BeanCounter will use defaults
 
         # In a perfect world we could trust the aggregated statistics in Pulze, but they're often missing (zeroed)
         # or deceptive due to frame batching.  So we'll tally them up as we calculate the node_stats
@@ -316,11 +314,11 @@ class Bean:
         """
 
         # TODO: Handle cases where the job's data has been moved to cold storage
-        # TODO: Check for DR tasks, these are formatted a bit differently
-        # It seems to store each node's contribution as a separate task, but these do not get flagged as "finished"
-        # nor do they get an entry in "history".  They seem to store the IP in "node" as well as in the task ID
+        # TODO: Detect and correctly process GPU jobs
+        # Description Modes: 0=Still Image / Animation, 1=?, 2=DR Image
 
         tasks = []
+        temp_tasks = []
         tasks_sorted = {}
         tasks_skipped = 0
         render_time = 0
@@ -334,36 +332,71 @@ class Bean:
         # Pull tasks (frames) out of the json
         for task in data["tasks"]:
             tasks.append(task)
+        for task in data["temp_tasks"]:
+            tasks.append(task)
+
+        # Possible DR job identifiers are Mode: 2 Method: 1
+        # job_desc = data["description"]
+        # if job_desc["mode"] != 0 or job_desc["type"] != 0 or job_desc["method"] != 0:
 
         for task in tasks:
-            # First things first, skip if the task is not marked as finished
-            if task["finished"] is False:
-                # _log.debug("JOB %s / TASK %s | Not marked as finished, skipping" % (data["id"], task["id"]))
-                tasks_skipped += 1
-                continue
+            # Check if this task is a DR node
+            if task["id"][:10] == "T_dr_slave":
+                # TODO: Figure out a good way to determine if the work time is accurate.  Likely will require control testing
+                task_time = ms_to_seconds(task["time"]["work"])
+                task_elapsed = ms_to_seconds(task["progress"]["status"]["elapsed"])
+                # If work time is 0, try falling back to the "elapsed time" value.  If THAT is 0, skip the task.
+                if task_time == 0:
+                    if task_elapsed != 0:
+                        task_time = task_elapsed
+                    else:
+                        tasks_skipped += 1
+                        continue
 
-            # Pulze stores this as a list, but only ever seems to have one entry...
-            try:
-                task_ip = task["history"][0]
-            except IndexError:
-                # ... Unless they never finished rendering.
-                # _log.debug("JOB %s / TASK %s | No node associated, skipping" % (data["id"], task["id"]))
-                tasks_skipped += 1
-                continue
+                task_ip = task["node"]
+                task_frames = []  # These aren't technically rendering their own frames, so don't add to the total count
+                # task_frames = task["setup"]["frame"]
+                # try:
+                #     task_frames = self._parse_frame_range(task_frames)
+                # except Exception as e:
+                #     _log.exception("JOB %s / TASK %s | Could not parse frame range %s, skipping" % (data["id"], task["id"], task_frames), e)
+                #     continue
 
-            # The "end" entry is the total time for the frame in ms, including any file load or updating
-            # We could use "work" instead to get the render time, specifically
-            task_time = ms_to_seconds(task["time"]["work"])
+            # Guess it's not (or I need to make the checks more robust)
+            else:
+                # First things first, skip if the task is not marked as finished
+                if task["finished"] is False:
+                    # _log.debug("JOB %s / TASK %s | Not marked as finished, skipping" % (data["id"], task["id"]))
+                    tasks_skipped += 1
+                    continue
 
-            task_frames = task["setup"]["frame"]
-            try:
-                task_frames = self._parse_frame_range(task_frames)
-            except Exception as e:
-                _log.exception("JOB %s / TASK %s | Could not parse frame range %s, skipping" % (data["id"], task["id"], task_frames), e)
-                continue
+                # Pulze stores this as a list, but only ever seems to have one entry...
+                try:
+                    task_ip = task["history"][0]
+                except IndexError:
+                    # ... Unless they never finished rendering.
+                    # _log.debug("JOB %s / TASK %s | No node associated, skipping" % (data["id"], task["id"]))
+                    tasks_skipped += 1
+                    continue
+
+                # The "end" entry is the total time for the frame in ms, including any file load or updating
+                # We could use "work" instead to get the render time, specifically
+                task_time = ms_to_seconds(task["time"]["work"])
+                if task_time == 0:
+                    tasks_skipped += 1
+                    continue
+
+                task_frames = task["setup"]["frame"]
+                try:
+                    task_frames = self._parse_frame_range(task_frames)
+                except Exception as e:
+                    _log.exception("JOB %s / TASK %s | Could not parse frame range %s, skipping" % (data["id"], task["id"], task_frames), e)
+                    continue
 
             frame_count += len(task_frames)
-            render_time += task_time
+            # Avoid adding DR node times to the total job render time.
+            if len(task_frames) != 0:
+                render_time += task_time
 
             if task_ip not in tasks_sorted.keys():
                 # Set up entries for incremental values
@@ -2333,8 +2366,6 @@ class BeanCounter(QObject):
         Writes the currently scanned projects and jobs to an XML file, based on the user's BeanCounter Database setting
         """
 
-        # TODO: Make sure ETree will handle escaping invalid XML chars (< > & ' ")
-
         _log.info("Converting projects to XML...")
 
         db_tree = ETree.ElementTree(ETree.Element("BEANCOUNTER_DATABASE"))
@@ -2347,7 +2378,7 @@ class BeanCounter(QObject):
 
         self._xml_indent(db_root)
 
-        db_tree.write(self.database_path)
+        db_tree.write(self.database_path, encoding="utf-8")
 
         _log.info("Database saved to %s" % self.database_path)
 
