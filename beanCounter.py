@@ -109,6 +109,7 @@ class Bean:
         self._job_id = None
         self._name = None
         self._proj = None
+        self._proj_alt = None
         self._submitted = None
         self._completed = None
         self._render_time = None
@@ -123,8 +124,8 @@ class Bean:
 
         self._job_id = data["id"]
         self._name = data["name"]
-        # TODO: Pulze was generating erroneous project codes for a while -- if this doesn't match the .max file prefix we should flag it for user consideration
-        self.proj = data["metadata"]["project"]["number"]
+        self.proj = data["metadata"]["project"]["number"].upper()
+        self.proj_alt = Path(data["description"]["setup"]["file"]).name.split("_")[0].upper()
         self.submitted = data["time"]["submited"]  # This typo appears in the JSON files
         self.completed = data["time"]["end"]
 
@@ -682,6 +683,92 @@ class LineItem(QtW.QWidget):
     def set_value(self, value):
         self.value = value
         self._lbl_value.setText(value)
+
+
+class ConflictWidget(QtW.QWidget):
+    """
+    A widget to display two conflicting project codes, allowing the user to select which one to keep.
+    Stores some metadata and allows for Signalling the parent GUI
+    """
+
+    state_changed = Signal(str, bool)
+
+    def __init__(self, proj, alt, job_count, conflict_id, parent=None):
+        """
+        :type proj: str
+        :param proj: Pulze-assigned Project code
+        :type alt: str
+        :param alt: Filename-derived Project code
+        :type job_count: int
+        :param job_count: Number of Jobs in this conflict
+        :type conflict_id: str
+        :param conflict_id: Hash ID unique to this set of proj/alt codes
+        :param parent: Optional.  From the Qt Widget class, can immediately specify a parent widget.
+        """
+        super().__init__(parent)
+
+        self._proj = proj
+        self._alt = alt
+        self._job_count = job_count
+        self._id = conflict_id
+        self._use_alt = True
+
+        # Widget construction (keep it simple)
+        self._btn_proj = QtW.QPushButton()
+        self._btn_alt = QtW.QPushButton()
+        lbl_mid = QtW.QLabel("<- %d Jobs ->" % self._job_count)
+
+        layout = QtW.QHBoxLayout()
+        layout.addWidget(self._btn_proj)
+        layout.addStretch()
+        layout.addWidget(lbl_mid)
+        layout.addStretch()
+        layout.addWidget(self._btn_alt)
+
+        self.setLayout(layout)
+
+        # Widget Styling, as needed
+        self._btn_proj.setFixedSize(50, 50)
+        self._btn_alt.setFixedSize(50, 50)
+        # lbl_mid.setFixedHeight(50)
+
+        # Button Text
+        if len(self._proj) > 5:
+            self._btn_proj.setText(self._proj[:4] + "...")
+        else:
+            self._btn_proj.setText(self._proj)
+        self._btn_proj.setToolTip(self._proj)
+
+        if len(self._alt) > 5:
+            self._btn_alt.setText(self._alt[:4] + "...")
+        else:
+            self._btn_alt.setText(self._alt)
+        self._btn_alt.setToolTip(self._alt)
+
+        self._btn_proj.setCheckable(True)
+        self._btn_alt.setCheckable(True)
+        if self._use_alt is True:
+            self._btn_alt.setChecked(True)
+        else:
+            self._btn_proj.setChecked(True)
+
+        # Widget Connections
+        self._btn_proj.pressed.connect(self._proj_handler)
+        self._btn_alt.pressed.connect(self._alt_handler)
+
+        # END OF INIT
+
+    def _proj_handler(self):
+        if self._btn_proj.isChecked() and self._use_alt is True:
+            self._use_alt = False
+            self._btn_alt.setChecked(False)
+            self.state_changed.emit(self._id, self._use_alt)
+
+    def _alt_handler(self):
+        if self._btn_alt.isChecked() and self._use_alt is False:
+            self._use_alt = True
+            self._btn_proj.setChecked(False)
+            self.state_changed.emit(self._id, self._use_alt)
 
 
 class BCTableWidget(QtW.QTableWidget):
@@ -1381,6 +1468,149 @@ class BCMergeDialog(QtW.QDialog):
         return self._mode
 
 
+class BCMultiMergeDialog(QtW.QDialog):
+    """
+    Dialog window for merging multiple projects into one another, for resolving metadata conflicts.
+    """
+
+    def __init__(self, review_queue, parent=None):
+        """
+        Presents a GUI for resolving Project Name conflicts for multiple jobs simultaneously.
+        proj_list MUST conform to this structure, where the first KEY is the pulze metadata proj code and
+        the second KEY is the alternate code.  The second VALUE should be a list of jobs that match that pattern.
+        {PROJ_CODE: {
+        PROJ_A: [...], 
+        PROJ_B: [...]
+        ...}}
+        :type review_queue: dict
+        :param review_queue: A nested dictionary of jobs, grouped by project codes.
+        :param parent:
+        """
+
+        super().__init__(parent)
+        self.setWindowFlags(self.windowFlags()
+                            & ~Qt.WindowContextHelpButtonHint)
+        self.setWindowTitle("Resolve Project Conflicts")
+
+        self._conflicts = {}
+
+        # ---------------------------------------------------
+        #                 Widget Construction
+        # ---------------------------------------------------
+
+        self._scroll_widget = QtW.QWidget()
+        self._scroll = QtW.QScrollArea()
+        self._btn_apply = QtW.QPushButton("Apply Changes")
+        self._btn_cancel = QtW.QPushButton("Cancel")
+
+        # ---------------------------------------------------
+        #                   Widget Layout
+        # ---------------------------------------------------
+
+        layout = QtW.QVBoxLayout()
+
+        # Use outer layout so we can add a stretch after our project list contents
+        scroll_wrapper = QtW.QVBoxLayout()
+        self._scroll_widget.setLayout(scroll_wrapper)
+        self._scroll_layout = QtW.QVBoxLayout()
+        scroll_wrapper.addLayout(self._scroll_layout)
+        scroll_wrapper.addStretch()
+        self._scroll.setWidget(self._scroll_widget)
+
+        layout.addWidget(self._scroll)
+
+        layout_buttons = QtW.QHBoxLayout()
+        layout_buttons.addWidget(self._btn_apply)
+        layout_buttons.addWidget(self._btn_cancel)
+        layout.addLayout(layout_buttons)
+
+        self.setLayout(layout)
+
+        # ---------------------------------------------------
+        #                   Widget Styling
+        # ---------------------------------------------------
+
+        # Layout margins have to be hardcoded
+        layout.setMargin(0)
+        scroll_wrapper.setMargin(10)
+        scroll_wrapper.setSpacing(10)
+        self._scroll.setWidgetResizable(True)
+        self._scroll.setMinimumSize(200, 150)
+
+        # ---------------------------------------------------
+        #                 Widget Connections
+        # ---------------------------------------------------
+
+        self._btn_apply.pressed.connect(self._apply_handler)
+        self._btn_cancel.pressed.connect(self.reject)
+
+        # ---------------------------------------------------
+        #                  GUI Population
+        # ---------------------------------------------------
+
+        for proj in review_queue.keys():
+            for alt in review_queue[proj].keys():
+                self._add_proj_conflict(proj, alt, review_queue[proj][alt])
+
+        # ---------------------------------------------------
+        #                   End of Init
+
+    def _apply_handler(self):
+        self.accept()
+
+    def _add_proj_conflict(self, proj, alt, jobs):
+        """
+        Adds a GUI element for a specific Project name conflict.  It also adds the list of jobs to an internal registry,
+        to be sent back to BeanCounter for merging.
+        :type proj: str
+        :param proj: Pulze-assigned Project code
+        :type alt: str
+        :param alt: Filename-derived Project code
+        :type jobs: list[Bean]
+        :param jobs: A list of jobs (as Beans) matching this naming pattern
+        """
+
+        # First, let's add an entry to the conflicts registry
+        # We'll default to using the ALT code because, honestly, it's usually more accurate in these cases.
+        entry = {"proj": proj,
+                 "alt": alt,
+                 "use_alt": True,
+                 "jobs": jobs}
+        conflict_id = self._get_conflict_id(proj, alt)
+        self._conflicts[conflict_id] = entry
+
+        widget = ConflictWidget(proj, alt, len(jobs), conflict_id)
+        widget.state_changed.connect(self._update_state)
+        self._scroll_layout.addWidget(widget)
+
+    @staticmethod
+    def _get_conflict_id(proj, alt):
+        """
+        Returns the internal ID code for the given proj/alt conflict.
+        :type proj: str
+        :param proj: Pulze-assigned Project code
+        :type alt: str
+        :param alt: Filename-derived Project code
+        :rtype: str
+        :return: Unique ID for the given name conflict
+        """
+        hash_in = "Pulze: %s Filename: %s" % (proj, alt)
+        return hash(hash_in)
+
+    @Slot(str, bool)
+    def _update_state(self, conflict_id, use_alt):
+        """
+        :type conflict_id: str
+        :param conflict_id: Hash ID for the conflicting projects
+        :type use_alt: bool
+        :param use_alt: If True, use the ALT proj code
+        """
+        try:
+            self._conflicts[conflict_id]["use_alt"] = use_alt
+        except KeyError:
+            _log.warning("Got an invalid ID!")
+
+
 class BeanCounterUI(QtW.QMainWindow):
     """
     The main UI for BeanCounter
@@ -1794,6 +2024,12 @@ class BeanCounterUI(QtW.QMainWindow):
             merge_selection = merge_dialog.selection
             self._beancounter.merge_projects(proj_main.name, merge_selection)
 
+    @Slot(dict)
+    def open_multimerge_dialog(self, review_queue):
+        merge_dialog = BCMultiMergeDialog(review_queue, parent=self)
+
+        dialog_return = merge_dialog.exec_()
+
     @Slot(BeanProject)
     def open_job_details(self, proj):
         """
@@ -1972,6 +2208,7 @@ class BeanCounter(QObject):
     sort_proj_list = Signal()
     scan_dir_failed = Signal()
     scan_dir_changed = Signal()
+    init_multi_merge = Signal(dict)
 
     def __init__(self, app):
         super().__init__()
@@ -2023,6 +2260,7 @@ class BeanCounter(QObject):
         self.status_minor.connect(self._beancounter_ui.status_minor)
         self.add_proj.connect(self._beancounter_ui.add_proj)
         self.sort_proj_list.connect(self._beancounter_ui.sort_proj_list)
+        self.init_multi_merge.connect(self._beancounter_ui.open_multimerge_dialog)
 
         self._beancounter_ui.show()
         # ---------------------------------------------------
@@ -2049,6 +2287,7 @@ class BeanCounter(QObject):
 
     def _scan_dir(self, path):
         """
+        Scans the given directory for an archive, then for .json files
         :type path: Path
         :param path: Path to the PulzeRepository directory to be scanned
         """
@@ -2068,6 +2307,8 @@ class BeanCounter(QObject):
         jobs = self._collect_jobs(archive_dir)
         _log.info("Found %d jobs" % len(jobs))
 
+        review_queue = {}
+
         for job in jobs:
             job = Bean(job, self._config_nodes)
             try:
@@ -2076,6 +2317,16 @@ class BeanCounter(QObject):
                 self._projects[job.proj] = BeanProject(name=job.proj)
                 self._projects[job.proj].add_job(job)
                 self.status_minor.emit("Added %s" % job.proj)
+
+            # Detect discrepancies in project code, flag for user review
+            if job.proj != job.proj_alt:
+                try:
+                    review_queue[job.proj][job.proj_alt].append(job)
+                except KeyError:
+                    if job.proj in review_queue.keys():
+                        review_queue[job.proj][job.proj_alt] = [job]
+                    else:
+                        review_queue[job.proj] = {job.proj_alt: [job]}
 
         projects_log = "\nProjects:\n"
 
@@ -2089,6 +2340,14 @@ class BeanCounter(QObject):
         scan_dir_end = time.perf_counter()
         _log.info("Found %d Projects" % len(self._projects.keys()))
         _log.debug(projects_log)
+
+        # Review Queue
+        # TODO: Spawn a prompt letting the user pick which proj code to adopt
+        # Should indicate how many other jobs are in each project, if any
+        for proj in review_queue.keys():
+            for proj_alt in review_queue[proj].keys():
+                _log.warning("%d Jobs with PROJ mis-match [%s / %s]!" % (len(proj_alt), proj, proj_alt))
+        self.init_multi_merge.emit(review_queue)
 
         _log.info("Done in %.2f seconds" % (scan_dir_end - scan_dir_start))
         self.status_minor.emit("Found %d Projects in %.2f seconds" % (len(self._projects.keys()), scan_dir_end - scan_dir_start))
