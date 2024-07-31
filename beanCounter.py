@@ -37,6 +37,7 @@ import xml.etree.ElementTree as ETree
 # from memory_profiler import profile
 from sys import argv, exit
 from pathlib import Path
+from hashlib import md5
 import clipboard
 import threading
 import logging
@@ -708,6 +709,8 @@ class ConflictWidget(QtW.QWidget):
         """
         super().__init__(parent)
 
+        _log.debug("Widget initialized with PROJ: %s | ALT: %s | JOBS: %d | ID: %s" % (proj, alt, job_count, conflict_id))
+
         self._proj = proj
         self._alt = alt
         self._job_count = job_count
@@ -754,22 +757,38 @@ class ConflictWidget(QtW.QWidget):
             self._btn_proj.setChecked(True)
 
         # Widget Connections
-        self._btn_proj.pressed.connect(self._proj_handler)
-        self._btn_alt.pressed.connect(self._alt_handler)
+        self._btn_proj.toggled.connect(self._proj_handler)
+        self._btn_alt.toggled.connect(self._alt_handler)
 
         # END OF INIT
 
     def _proj_handler(self):
-        if self._btn_proj.isChecked() and self._use_alt is True:
-            self._use_alt = False
-            self._btn_alt.setChecked(False)
-            self.state_changed.emit(self._id, self._use_alt)
+        if self._btn_proj.isChecked():
+            self._set_selection(False)
+        else:
+            self._set_selection(True)
 
     def _alt_handler(self):
-        if self._btn_alt.isChecked() and self._use_alt is False:
+        if self._btn_alt.isChecked():
+            self._set_selection(True)
+        else:
+            self._set_selection(False)
+
+    def _set_selection(self, alt):
+        """
+        :type alt: bool
+        :param alt: Select the alt proj code
+        """
+        if alt is True:
             self._use_alt = True
             self._btn_proj.setChecked(False)
-            self.state_changed.emit(self._id, self._use_alt)
+            self._btn_alt.setChecked(True)
+        else:
+            self._use_alt = False
+            self._btn_proj.setChecked(True)
+            self._btn_alt.setChecked(False)
+
+        self.state_changed.emit(self._id, self._use_alt)
 
 
 class BCTableWidget(QtW.QTableWidget):
@@ -1470,7 +1489,6 @@ class BCMergeDialog(QtW.QDialog):
 
 
 class BCMultiMergeDialog(QtW.QDialog):
-    # TODO: Toggling between project codes does not work.  Fix!
     """
     Dialog window for merging multiple projects into one another, for resolving metadata conflicts.
     """
@@ -1597,7 +1615,7 @@ class BCMultiMergeDialog(QtW.QDialog):
         :return: Unique ID for the given name conflict
         """
         hash_in = "Pulze: %s Filename: %s" % (proj, alt)
-        return hash(hash_in)
+        return md5(hash_in.encode("utf-8")).hexdigest()
 
     @Slot(str, bool)
     def _update_state(self, conflict_id, use_alt):
@@ -1610,7 +1628,7 @@ class BCMultiMergeDialog(QtW.QDialog):
         try:
             self._conflicts[conflict_id]["use_alt"] = use_alt
         except KeyError:
-            _log.warning("Got an invalid ID!")
+            _log.warning("Got an invalid ID! %s" % conflict_id)
 
     def get_results(self):
         return self._conflicts
@@ -2358,7 +2376,6 @@ class BeanCounter(QObject):
         _log.debug(projects_log)
 
         # Review Queue
-        # TODO: Spawn a prompt letting the user pick which proj code to adopt
         # Should indicate how many other jobs are in each project, if any
         for proj in review_queue.keys():
             for proj_alt in review_queue[proj].keys():
@@ -2427,6 +2444,7 @@ class BeanCounter(QObject):
             proj = self._projects[proj_name]
 
             for job in proj.jobs:
+                job.proj = merge_target.name
                 merge_target.add_job(proj.get_job(job))
 
             # Remove the merged project from memory / UI
@@ -2449,7 +2467,6 @@ class BeanCounter(QObject):
         :return: None
         """
         # _log.debug("move_jobs called with:\njobs: %s\nproj_dest: %s\nproj_src: %s" % (jobs, proj_dest, proj_src))
-        # TODO: Update job metadata to reflect the new project code
 
         if type(jobs) is Bean:
             jobs = [jobs]
@@ -2489,6 +2506,7 @@ class BeanCounter(QObject):
         for x in jobs:
             job = proj_src.get_job(x.job_id)
             if job is not None:
+                job.proj = proj_dest.name
                 proj_src.remove_job(x.job_id)
                 proj_dest.add_job(job)
 
