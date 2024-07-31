@@ -491,6 +491,7 @@ class BeanProject:
         :type name: String
         :param name: The project name from Pulze
         """
+
         self.widget = None
 
         self.name = name
@@ -561,14 +562,14 @@ class BeanProject:
     def get_job(self, job_id):
         """
         Returns a job from this project by its ID.  Does not remove it from the project.
-        :type job_id: String
+        :type job_id: str
         :param job_id: ID of the job to be returned
         :return: A Bean, or None if the job is invalid
         """
         try:
             return self._jobs[job_id]
         except KeyError:
-            _log.warning("Tried to get Job %s from Project %s, but it doesn't exist!" % job_id, self.name)
+            _log.warning("Tried to get Job %s from Project %s, but it doesn't exist!" % (job_id, self.name))
             return None
 
     def remove_job(self, job_id):
@@ -1469,6 +1470,7 @@ class BCMergeDialog(QtW.QDialog):
 
 
 class BCMultiMergeDialog(QtW.QDialog):
+    # TODO: Toggling between project codes does not work.  Fix!
     """
     Dialog window for merging multiple projects into one another, for resolving metadata conflicts.
     """
@@ -1609,6 +1611,9 @@ class BCMultiMergeDialog(QtW.QDialog):
             self._conflicts[conflict_id]["use_alt"] = use_alt
         except KeyError:
             _log.warning("Got an invalid ID!")
+
+    def get_results(self):
+        return self._conflicts
 
 
 class BeanCounterUI(QtW.QMainWindow):
@@ -2028,7 +2033,18 @@ class BeanCounterUI(QtW.QMainWindow):
     def open_multimerge_dialog(self, review_queue):
         merge_dialog = BCMultiMergeDialog(review_queue, parent=self)
 
-        dialog_return = merge_dialog.exec_()
+        if merge_dialog.exec_():
+            conflicts = merge_dialog.get_results()
+        else:
+            self.status_minor("Project Merge cancelled")
+            return
+
+        for conflict in conflicts.values():
+            # We only need to worry about projects that are switching to their ALT name
+            if conflict["use_alt"]:
+                self._beancounter.move_jobs(conflict["jobs"], conflict["alt"], conflict["proj"])
+
+        self.sort_proj_list()
 
     @Slot(BeanProject)
     def open_job_details(self, proj):
@@ -2346,7 +2362,7 @@ class BeanCounter(QObject):
         # Should indicate how many other jobs are in each project, if any
         for proj in review_queue.keys():
             for proj_alt in review_queue[proj].keys():
-                _log.warning("%d Jobs with PROJ mis-match [%s / %s]!" % (len(proj_alt), proj, proj_alt))
+                _log.warning("%d Jobs with PROJ mis-match [%s / %s]!" % (len(review_queue[proj][proj_alt]), proj, proj_alt))
         self.init_multi_merge.emit(review_queue)
 
         _log.info("Done in %.2f seconds" % (scan_dir_end - scan_dir_start))
@@ -2395,8 +2411,13 @@ class BeanCounter(QObject):
             merge_target = proj_main
             merge_list = proj_list
 
-        # Convert name of project to actual BeanProject
-        merge_target = self._projects[merge_target]
+        # Convert name of project to actual BeanProject, creating it if required
+        try:
+            merge_target = self._projects[merge_target]
+        except KeyError:
+            self._projects[merge_target] = BeanProject(merge_target)
+            self.add_proj(self._projects[merge_target])
+
         # If we get passed a single project instead of a list, just stuff it in one
         if type(merge_list) is str:
             merge_list = [merge_list]
@@ -2404,6 +2425,7 @@ class BeanCounter(QObject):
         for proj_name in merge_list:
             # Convert name of project to actual BeanProject
             proj = self._projects[proj_name]
+
             for job in proj.jobs:
                 merge_target.add_job(proj.get_job(job))
 
@@ -2413,6 +2435,71 @@ class BeanCounter(QObject):
 
         merge_target.update_stats()
         merge_target.widget.update_details()
+
+    def move_jobs(self, jobs, proj_dest, proj_src=None):
+        """
+        Moves the job(s) to the Project specified in proj_dest.  If proj_src is unassigned, then try to find the job(s)
+        in the current list of Projects (may be very slow!).
+        :type jobs: Bean or list
+        :param jobs: The Job or a list of Jobs to move
+        :type proj_dest: BeanProject or str
+        :param proj_dest: The Project to move jobs into
+        :type proj_src: BeanProject or str
+        :param proj_src: The Project the job(s) are currently in.  Optional but recommended.
+        :return: None
+        """
+        # _log.debug("move_jobs called with:\njobs: %s\nproj_dest: %s\nproj_src: %s" % (jobs, proj_dest, proj_src))
+        # TODO: Update job metadata to reflect the new project code
+
+        if type(jobs) is Bean:
+            jobs = [jobs]
+
+        if type(proj_src) is str:
+            try:
+                proj_src = self._projects[proj_src]
+            except KeyError:
+                _log.error("Project %s does not exist! Aborting move" % proj_src)
+                return
+
+        if type(proj_dest) is str:
+            try:
+                proj_dest = self._projects[proj_dest]
+            except KeyError:
+                _log.info("Creating Project %s..." % proj_dest)
+                proj_dest = BeanProject(proj_dest)
+                self._projects[proj_dest.name] = proj_dest
+                self.add_proj.emit(proj_dest)
+
+        if proj_src is None:
+            # Maybe it'll be easy?
+            try:
+                proj_src = self.projects[jobs[0].proj]
+            except KeyError:
+                # Nope. Here we go...
+                x = jobs[0]
+                for proj in self.projects.values():
+                    if proj.get_job(x.job_id) is None:
+                        continue
+                    proj_src = proj
+                    break
+                if proj_src is None:
+                    _log.error("Could not find source project for job! Aborting move | %s" % x)
+                    return
+
+        for x in jobs:
+            job = proj_src.get_job(x.job_id)
+            if job is not None:
+                proj_src.remove_job(x.job_id)
+                proj_dest.add_job(job)
+
+        proj_src.update_stats()
+        proj_src.widget.update_details()
+        proj_dest.update_stats()
+        proj_dest.widget.update_details()
+
+        if proj_src.job_count == 0:
+            self._beancounter_ui.remove_proj(proj_src)
+            del(self._projects[proj_src.name])
 
     # Saving / Loading
 
