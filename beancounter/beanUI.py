@@ -1,653 +1,34 @@
-# Bean Counter
-# A way to generate reports from Pulze Render Manager jobs.
-
-# ----------------
-# Production Notes
-# ----------------
-# Duration times are stored as ms
-# Timestamps are UNIX standard, but with 3 extra integers at the end??
-# -- This seems to be ms, which is unsupported by the time library.  Off with their tails!
-# I've profiled the Beans' memory footprint to be only 10MB/1000 JSON files, pretty good.
-# ^^ This might be higher now, we've started storing a lot more data since then
-#
-# We will ultimately want to collect and cache data pertaining to:
-# -- Rough amount of GHz Hrs spent on project (to be used in cost estimates)
-# -- Ability to drill into a project's jobs, getting data on frame counts, avg frame times, est cost per job,
-# ---- date submitted / started / completed, and a breakdown of how individual nodes performed per job
-# -- Ability to add descriptive title to each project (instead of our shrt nms)
-#
-# End Notes
+# bL.Bean Counter UI classes
 
 print("Importing modules...")
 
 # Beans
 print("Beans")
-import bean_loggers
+import beanVars as bVars
 from beanFormatting import *
+from beanStyles import *
+import beanLogic as bL
 
 # PySide2
 print("PySide")
 import PySide2.QtWidgets as QtW
-from PySide2.QtCore import Qt, QObject, Slot, Signal
-from PySide2.QtGui import QContextMenuEvent
+from PySide2.QtCore import Qt, Slot, Signal
 
 # Misc
 print("Misc")
-import xml.etree.ElementTree as ETree
-# from memory_profiler import profile
-from sys import argv, exit
 from pathlib import Path
 from hashlib import md5
 import clipboard
-import threading
 import logging
-# import socket
 import time
-import yaml
-import json
-import sys
-import os
 
-print("Done")
-
-# Enable high-DPI scaling
-QtW.QApplication.setAttribute(Qt.AA_EnableHighDpiScaling, True)
-QtW.QApplication.setAttribute(Qt.AA_UseHighDpiPixmaps, True)
-
-# Check if the program has been compiled by PyInstaller
-if getattr(sys, 'frozen', False) and hasattr(sys, '_MEIPASS'):
-    compiled = True
-else:
-    compiled = False
-
-print("Setting up the real logger...")
-
-# Base logger setup
-_log_root = logging.getLogger('BeanCounter')
-_log_root.setLevel(logging.DEBUG)
-_log = logging.getLogger('BeanCounter.Main')
-_log_root.addHandler(bean_loggers.NullHandler())
-_log.info('Bean Logger reporting for duty')
-
-print("Done")
-
-version = "DEV" if not compiled else "0.1"
-
-
-def ms_to_seconds(value):
-    """
-    Converts milliseconds to whole seconds, min 0
-    :type value: int
-    :return type: int
-    """
-
-    if type(value) is not int:
-        raise TypeError()
-
-    if len(str(value)) > 3:
-        return int(str(value)[:-3])
-    else:
-        return 0
-
-
-# ------------------------------
-#      BeanCounter Classes
-# ------------------------------
-class Bean:
-    """
-    Stores and processes Pulze Job information that we care about
-    """
-
-    def __init__(self, job, node_configs):
-        """
-        :type job: Path
-        :param job: Path to a Pulze Job JSON file
-        :type node_configs: dict
-        :param node_configs: Dictionary containing node config files, using their valid_on date as keys
-        """
-
-        self._job_path = job
-        self._job_id = None
-        self._name = None
-        self._proj = None
-        self._proj_alt = None
-        self._submitted = None
-        self._completed = None
-        self._render_time = None
-        self._frame_time_avg = None
-        self._frame_count = None
-        self._node_config = None
-        self._node_stats = None
-
-        # Read and parse the job's JSON file
-        with open(job, "r") as file:
-            data = json.load(file)
-
-        self._job_id = data["id"]
-        self._name = data["name"]
-        self.proj = data["metadata"]["project"]["number"].upper()
-        self.proj_alt = Path(data["description"]["setup"]["file"]).name.split("_")[0].upper()
-        self.submitted = data["time"]["submited"]  # This typo appears in the JSON files
-        self.completed = data["time"]["end"]
-
-        # Pick the newest, valid node config
-        # Use the submission date, since "completed" will be 0 if the job did not actually complete
-        job_date = int(time.strftime("%Y%m%d", time.localtime(self.submitted)))
-        # Config keys should be in YYYYMMDD format, we can sort them ascending so that our check returns the config from when the job ran
-        config_dates = list(node_configs.keys())
-        config_dates.sort(reverse=True)
-        for valid_on in config_dates:
-            if valid_on < job_date:
-                self._node_config = node_configs[valid_on]
-                # _log.debug("Using node config from %d" % valid_on)
-                break
-
-            # We don't need to worry about a fallback here, if the data is missing then BeanCounter will use defaults
-
-        # In a perfect world we could trust the aggregated statistics in Pulze, but they're often missing (zeroed)
-        # or deceptive due to frame batching.  So we'll tally them up as we calculate the node_stats
-        self._process_node_stats(data)
-
-    # ---------------------------------------------------
-    #                    End of Init
-
-    # ---------------------------------------------------
-    #                    Properties
-    # ---------------------------------------------------
-
-    @property
-    def node_config(self):
-        """
-        :rtype: dict or None
-        :return: A Dict containing the selected node config, or None if unavailable
-        """
-        return self._node_config
-
-    @property
-    def job_path(self):
-        """
-        :rtype: Path
-        :return: A Path object for this job's JSON file
-        """
-        return self._job_path
-
-    @property
-    def job_id(self):
-        """
-        :rtype: str
-        """
-        return self._job_id
-
-    @property
-    def name(self):
-        """
-        :rtype: str
-        """
-        return self._name
-
-    @property
-    def proj(self):
-        """
-        :rtype: str
-        :return: The project code associated with this job
-        """
-        return self._proj
-
-    @proj.setter
-    def proj(self, project):
-        self._proj = str(project)
-
-    @property
-    def submitted(self):
-        """
-        :rtype: int
-        :return: UNIX timestamp in seconds for when this job was submitted
-        """
-        return self._submitted
-
-    @submitted.setter
-    def submitted(self, timestamp):
-        """
-        :type timestamp: int
-        :param timestamp: A UNIX timestamp for when the job was submitted
-        """
-        # If we have ms in the timestamp, toss 'em
-        if len(str(timestamp)) > 10:
-            timestamp = int(str(timestamp)[:10])
-        self._submitted = timestamp
-
-    @property
-    def completed(self):
-        """
-        :rtype: int
-        :return: UNIX timestamp in seconds for when this job completed
-        """
-        return self._completed
-
-    @completed.setter
-    def completed(self, timestamp):
-        """
-        :type timestamp: int
-        :param timestamp: A UNIX timestamp for when the job completed
-        """
-        # If we have ms in the timestamp, toss 'em
-        if len(str(timestamp)) > 10:
-            timestamp = int(str(timestamp)[:10])
-        self._completed = timestamp
-
-    @property
-    def frame_count(self):
-        """
-        :rtype: int
-        :return: This job's frame count
-        """
-        return self._frame_count
-
-    @property
-    def render_time(self):
-        """
-        :rtype: int
-        :return: This job's total render time, in seconds
-        """
-        return self._render_time
-
-    @property
-    def frame_time(self):
-        """
-        :rtype: int
-        :return: This job's average frame time, in seconds
-        """
-        return self._frame_time_avg
-
-    @property
-    def node_stats(self):
-        """
-        Returns a Dict of this job's node statistics, organized by IP.
-        Entries may not have keys for "name" or "watts", if a config was unavailable or incomplete.
-        :rtype: dict
-        :return: A Dict containing stats on node performance within this job, using IPs as keys.
-        """
-        if self._node_stats is None:
-            self._process_node_stats()
-        return self._node_stats
-
-    # ---------------------------------------------------
-    #                      Methods
-    # ---------------------------------------------------
-
-    @staticmethod
-    def _parse_frame_range(task_frames):
-        """
-        Tries to make sense of a frame range from Pulze, returning a list of individual frames.
-        Should handle single frames, x-y ranges, and comma-separated lists.  Or a combination.
-        :type task_frames: str or int
-        :param task_frames: The frame range from this Job's data
-        :rtype: list
-        :return: The parsed frames, as a list
-        """
-
-        if type(task_frames) is int:
-            task_frames = [task_frames]
-        elif type(task_frames) is str:
-            try:
-                task_frames = [int(n) for n in task_frames.split(",")]
-
-            except ValueError:
-                # Assume we're dealing with "-" frame-ranges, eg "1-50,60-100"
-                frame_ranges = task_frames.split(",")
-                task_frames = []
-                for x in frame_ranges:
-                    x_range = x.split("-")
-                    for i in range(int(x_range[0]), int(x_range[1]) + 1):
-                        task_frames.append(i)
-
-        else:
-            raise TypeError("Trying to parse frame numbers from Pulze, expected str or int, got %s" % type(task_frames))
-
-        return task_frames
-
-    def _process_node_stats(self, data=None):
-        """
-        Combs through the tasks within this job, aggregating detailed statistics per-node.
-        We'll also calculate some stats for the job as a whole, such as avg frame time, total render time, and frame count.
-        :type data: dict
-        :param data: Optional, data from the job's loaded JSON file.  If not passed we'll try to load it ourselves.
-        :return: None
-        """
-
-        # TODO: Handle cases where the job's data has been moved to cold storage
-        # TODO: Detect and correctly process GPU jobs
-        # Description Modes: 0=Still Image / Animation, 1=?, 2=DR Image
-
-        tasks = []
-        temp_tasks = []
-        tasks_sorted = {}
-        tasks_skipped = 0
-        render_time = 0
-        frame_count = 0
-
-        if data is None:
-            # Read and parse the json file
-            with open(self.job_path, "r") as file:
-                data = json.load(file)
-
-        # Pull tasks (frames) out of the json
-        for task in data["tasks"]:
-            tasks.append(task)
-        for task in data["temp_tasks"]:
-            tasks.append(task)
-
-        # Possible DR job identifiers are Mode: 2 Method: 1
-        # job_desc = data["description"]
-        # if job_desc["mode"] != 0 or job_desc["type"] != 0 or job_desc["method"] != 0:
-
-        for task in tasks:
-            # Check if this task is a DR node
-            if task["id"][:10] == "T_dr_slave":
-                # TODO: Figure out a good way to determine if the work time is accurate.  Likely will require control testing
-                task_time = ms_to_seconds(task["time"]["work"])
-                task_elapsed = ms_to_seconds(task["progress"]["status"]["elapsed"])
-                # If work time is 0, try falling back to the "elapsed time" value.  If THAT is 0, skip the task.
-                if task_time == 0:
-                    if task_elapsed != 0:
-                        task_time = task_elapsed
-                    else:
-                        tasks_skipped += 1
-                        continue
-
-                task_ip = task["node"]
-                task_frames = []  # These aren't technically rendering their own frames, so don't add to the total count
-                # task_frames = task["setup"]["frame"]
-                # try:
-                #     task_frames = self._parse_frame_range(task_frames)
-                # except Exception as e:
-                #     _log.exception("JOB %s / TASK %s | Could not parse frame range %s, skipping" % (data["id"], task["id"], task_frames), e)
-                #     continue
-
-            # Guess it's not (or I need to make the checks more robust)
-            else:
-                # First things first, skip if the task is not marked as finished
-                if task["finished"] is False:
-                    # _log.debug("JOB %s / TASK %s | Not marked as finished, skipping" % (data["id"], task["id"]))
-                    tasks_skipped += 1
-                    continue
-
-                # Pulze stores this as a list, but only ever seems to have one entry...
-                try:
-                    task_ip = task["history"][0]
-                except IndexError:
-                    # ... Unless they never finished rendering.
-                    # _log.debug("JOB %s / TASK %s | No node associated, skipping" % (data["id"], task["id"]))
-                    tasks_skipped += 1
-                    continue
-
-                # The "end" entry is the total time for the frame in ms, including any file load or updating
-                # We could use "work" instead to get the render time, specifically
-                task_time = ms_to_seconds(task["time"]["work"])
-                if task_time == 0:
-                    tasks_skipped += 1
-                    continue
-
-                task_frames = task["setup"]["frame"]
-                try:
-                    task_frames = self._parse_frame_range(task_frames)
-                except Exception as e:
-                    _log.exception("JOB %s / TASK %s | Could not parse frame range %s, skipping" % (data["id"], task["id"], task_frames), e)
-                    continue
-
-            frame_count += len(task_frames)
-            # Avoid adding DR node times to the total job render time.
-            if len(task_frames) != 0:
-                render_time += task_time
-
-            if task_ip not in tasks_sorted.keys():
-                # Set up entries for incremental values
-                tasks_sorted[task_ip] = {"frame_count": 0,
-                                         "frames": [],
-                                         "time_total": 0,
-                                         "ip": task_ip}
-                # Try to add node metadata from our node_config
-                # If this info is missing, other functions should fall back to using IP address and the farm defaults
-                if self.node_config is not None and task_ip in self.node_config.keys():
-                    this_node = self.node_config[task_ip]
-                    tasks_sorted[task_ip]["name"] = this_node["name"]
-                    tasks_sorted[task_ip]["watts"] = this_node["watts"]
-                    tasks_sorted[task_ip]["threads"] = this_node["threads"]
-                    tasks_sorted[task_ip]["ghz"] = this_node["ghz"]
-
-            tasks_sorted[task_ip]["frames"].extend(task_frames)
-            tasks_sorted[task_ip]["frame_count"] += len(task_frames)
-            tasks_sorted[task_ip]["time_total"] += task_time
-
-        self._node_stats = tasks_sorted
-        self._render_time = render_time
-        self._frame_count = frame_count
-        self._frame_time_avg = (render_time // max(frame_count, 1))  # We'll definitely have cases where a job never ran
-        # _log.debug("JOB %s | %d frames, %d / %d total/avg time" % (self.name, self.frame_count, self.render_time, self.frame_time))
-
-    def convert_to_xml(self):
-        """
-        Converts this Bean to an ETree XML element.
-        Paired with load_from_xml()
-        :rtype: ETree.Element
-        :return: XML Element
-        """
-
-        # NOTE: The order that attributes are set determines the order they are written in the XML doc
-        # This has been ordered to aid in human readability, in the event of database corruption
-
-        el = ETree.Element("JOB")
-
-        # Basic stats as attributes
-        el.set("job_name", self.name)
-        el.set("job_id", self.job_id)
-        el.set("submitted", str(self.submitted))
-        el.set("completed", str(self.completed))
-        el.set("render_time", str(self.render_time))
-        el.set("frame_time_avg", str(self.frame_time))
-        el.set("frame_count", str(self.frame_count))
-        el.set("proj_name", self.proj)
-        el.set("job_path", str(self.job_path))
-
-        # Node Stats as sub-element
-        node_stats = self.node_stats
-        el_stats = ETree.SubElement(el, "NODE_STATS")
-        for node in node_stats.values():
-            el_node = ETree.SubElement(el_stats, "NODE")
-
-            # Some of these depend on what was in the nodeConfig, and may be missing.  Hence the try statements
-            el_node.set("ip", node["ip"])
-            el_node.set("frame_count", str(node["frame_count"]))
-            el_node.set("time_total", str(node["time_total"]))
-
-            try:
-                el_node.set("name", node["name"])
-            except KeyError:
-                pass
-            try:
-                el_node.set("watts", str(node["watts"]))
-            except KeyError:
-                pass
-            try:
-                el_node.set("threads", str(node["threads"]))
-            except KeyError:
-                pass
-            try:
-                el_node.set("ghz", str(node["ghz"]))
-            except KeyError:
-                pass
-
-            el_node.set("frames", str(node["frames"]))
-
-        return el
-
-
-class BeanProject:
-    """
-    Stores the job data for a given project, and provides methods for generating reports.
-    """
-
-    def __init__(self, name):
-        """
-        :type name: String
-        :param name: The project name from Pulze
-        """
-
-        self.widget = None
-
-        self.name = name
-        self.description = ""
-        self._jobs = {}
-        self._job_count = 0
-        self._time_start = None
-        self._time_end = None
-        self._time_farm = 0
-        self._time_avg = 0
-
-        self._stats_ready = False
-
-    # ---------------------------------------------------
-    #                    Properties
-    # ---------------------------------------------------
-
-    @property
-    def job_count(self):
-        return self._job_count
-
-    @property
-    def jobs(self):
-        """
-        :return: A Dict of this Project's Jobs, using their IDs as keys
-        :rtype: dict[str, Bean]
-        """
-        return self._jobs
-
-    @property
-    def time_start(self):
-        if self._stats_ready is False:
-            self.update_stats()
-        return self._time_start
-
-    @property
-    def time_end(self):
-        if self._stats_ready is False:
-            self.update_stats()
-        return self._time_end
-
-    @property
-    def time_farm(self):
-        if self._stats_ready is False:
-            self.update_stats()
-        return self._time_farm
-
-    @property
-    def time_avg(self):
-        if self._stats_ready is False:
-            self.update_stats()
-        return self._time_avg
-
-    # ---------------------------------------------------
-    #                     Methods
-    # ---------------------------------------------------
-
-    def add_job(self, job):
-        """
-        Adds a job to this project.  Does not check for duplicate entries, as we use the Pulze ID hash as a key.
-        :type job: Bean
-        :param job: An initialized Bean, preferably from this project
-        """
-        self._jobs[job.job_id] = job
-        self._job_count += 1
-        self._stats_ready = False
-
-    def get_job(self, job_id):
-        """
-        Returns a job from this project by its ID.  Does not remove it from the project.
-        :type job_id: str
-        :param job_id: ID of the job to be returned
-        :return: A Bean, or None if the job is invalid
-        """
-        try:
-            return self._jobs[job_id]
-        except KeyError:
-            _log.warning("Tried to get Job %s from Project %s, but it doesn't exist!" % (job_id, self.name))
-            return None
-
-    def remove_job(self, job_id):
-        """
-        Removes a job from this project by its ID.
-        :type job_id: String
-        :param job_id: ID of the job to be removed
-        """
-        try:
-            del self._jobs[job_id]
-            self._job_count -= 1
-            self._stats_ready = False
-        except KeyError:
-            _log.warning("Tried to remove Job %s from Project %s, but it doesn't exist!" % job_id, self.name)
-
-    def update_stats(self):
-        """
-        Updates statistics for the whole project using its jobs' data
-        """
-        time_start = None
-        time_end = None
-        time_farm = 0
-        time_avg = 0
-        rendered_frames = 0
-
-        for job in self.jobs.values():
-            if time_start is None or job.submitted < time_start:
-                time_start = job.submitted
-
-            if time_end is None or job.completed > time_end:
-                time_end = job.completed
-
-            time_farm += job.render_time
-
-            time_avg += job.render_time
-            rendered_frames += job.frame_count
-
-        time_avg = time_avg / max(rendered_frames, 1)  # Just in case, this saves us from dividing by zero.
-
-        self._time_start = time_start
-        self._time_end = time_end
-        self._time_farm = time_farm
-        self._time_avg = time_avg
-
-        self._stats_ready = True
-
-    def convert_to_xml(self):
-        """
-        Converts this BeanProject to an ETree XML element.
-        Paired with load_from_xml()
-        :rtype: ETree.Element
-        :return: XML Element
-        """
-
-        el = ETree.Element("PROJECT")
-
-        # Basic stats as attributes
-        el.set("proj_name", str(self.name))
-        el.set("proj_description", str(self.description))
-        el.set("proj_job_count", str(self.job_count))
-        el.set("proj_time_start", str(self.time_start))
-        el.set("proj_time_end", str(self.time_end))
-        el.set("proj_time_farm", str(self.time_farm))
-        el.set("proj_time_avg", str(self.time_avg))
-
-        # Jobs as sub-elements
-        jobs = self.jobs
-        el_jobs = ETree.SubElement(el, "JOBS")
-        for job in jobs.values():
-            el_jobs.append(job.convert_to_xml())
-
-        return el
-
+_log = logging.getLogger('BeanCounter.UI')
 
 # ------------------------------
 #          UI Classes
 # ------------------------------
+
+
 class LineItem(QtW.QWidget):
     """
     A simple widget to display a pair of data on a single line in the format Key:  Value
@@ -709,7 +90,8 @@ class ConflictWidget(QtW.QWidget):
         """
         super().__init__(parent)
 
-        _log.debug("Widget initialized with PROJ: %s | ALT: %s | JOBS: %d | ID: %s" % (proj, alt, job_count, conflict_id))
+        _log.debug \
+            ("Widget initialized with PROJ: %s | ALT: %s | JOBS: %d | ID: %s" % (proj, alt, job_count, conflict_id))
 
         self._proj = proj
         self._alt = alt
@@ -720,20 +102,26 @@ class ConflictWidget(QtW.QWidget):
         # Widget construction (keep it simple)
         self._btn_proj = QtW.QPushButton()
         self._btn_alt = QtW.QPushButton()
-        lbl_mid = QtW.QLabel("<- %d Jobs ->" % self._job_count)
+        self._lbl_mid1 = QtW.QLabel("<-")
+        self._lbl_mid2 = QtW.QLabel("%d Jobs" % self._job_count)
+        self._lbl_mid3 = QtW.QLabel("->")
 
         layout = QtW.QHBoxLayout()
         layout.addWidget(self._btn_proj)
         layout.addStretch()
-        layout.addWidget(lbl_mid)
+        layout.addWidget(self._lbl_mid1)
+        layout.addWidget(self._lbl_mid2)
+        layout.addWidget(self._lbl_mid3)
         layout.addStretch()
         layout.addWidget(self._btn_alt)
 
         self.setLayout(layout)
 
         # Widget Styling, as needed
-        self._btn_proj.setFixedSize(50, 50)
-        self._btn_alt.setFixedSize(50, 50)
+        layout.setMargin(0)
+        self._btn_proj.setFixedSize(50, 35)
+        self._btn_alt.setFixedSize(50, 35)
+        self._lbl_mid1.hide()
         # lbl_mid.setFixedHeight(50)
 
         # Button Text
@@ -783,10 +171,14 @@ class ConflictWidget(QtW.QWidget):
             self._use_alt = True
             self._btn_proj.setChecked(False)
             self._btn_alt.setChecked(True)
+            self._lbl_mid1.hide()
+            self._lbl_mid3.show()
         else:
             self._use_alt = False
             self._btn_proj.setChecked(True)
             self._btn_alt.setChecked(False)
+            self._lbl_mid3.hide()
+            self._lbl_mid1.show()
 
         self.state_changed.emit(self._id, self._use_alt)
 
@@ -796,7 +188,7 @@ class BCTableWidget(QtW.QTableWidget):
     Add some context menu actions to the QTableWidget
     """
 
-    request_job_details = Signal(Bean)
+    request_job_details = Signal(bL.Bean)
 
     def __init__(self, rows=None, columns=None, parent=None, table_type=1):
         """
@@ -848,10 +240,10 @@ class BCTableWidget(QtW.QTableWidget):
         """
         Gets the job that was selected and requests a BCNodeDetailsUI be opened for it
         """
-        bean = self.item(self._menu_cell.row(), 0).job_bean
-        if bean is not None:
-            self.request_job_details.emit(bean)
-            _log.info("Getting details for %s" % bean.name)
+        bL.Bean = self.item(self._menu_cell.row(), 0).job_bean
+        if bL.Bean is not None:
+            self.request_job_details.emit(bL.Bean)
+            _log.info("Getting details for %s" % bL.Bean.name)
 
     def _job_id_handler(self):
         """
@@ -875,17 +267,17 @@ class BCTableWidget(QtW.QTableWidget):
 class BeanProjectWidget(QtW.QWidget):
     """
     A GUI Widget for each Project entry.
-    Works with a corresponding BeanProject to generate project reports, etc.
+    Works with a corresponding bL.BeanProject to generate project reports, etc.
     """
 
-    merge_pressed = Signal(BeanProject)
-    job_details_pressed = Signal(BeanProject)
-    node_details_pressed = Signal(BeanProject)
+    merge_pressed = Signal(bL.BeanProject)
+    job_details_pressed = Signal(bL.BeanProject)
+    node_details_pressed = Signal(bL.BeanProject)
 
     def __init__(self, project, parent=None):
         """
-        :type project: BeanProject
-        :param project: The corresponding BeanProject
+        :type project: bL.BeanProject
+        :param project: The corresponding bL.BeanProject
         :param parent: Optional.  From the Qt Widget class, can immediately specify a parent widget.
         """
         super().__init__(parent)
@@ -958,7 +350,7 @@ class BeanProjectWidget(QtW.QWidget):
         self._collapse_box.setAttribute(Qt.WA_StyledBackground, True)
 
         style = """
-            
+
             QPushButton#Header {
                 height: auto;
                 padding: 5px;
@@ -966,28 +358,28 @@ class BeanProjectWidget(QtW.QWidget):
                 border-style: none;
                 background-color: #CDCDCD;
             }
-            
+
             #Header:hover {
                 background-color: #DEDEDE;
             }
-            
+
             #Header:pressed,
             #Header:checked,
             #Header:selected {
             }
-            
+
             #Collapse {
                 background-color: #DEDEDE;
             }
-            
+
             #Details {
                 background-color: #EFEFEF;
             }
-            
+
             QToolButton::menu-indicator {
                 image: none;
             }
-        
+
         """
 
         # Layout margins have to be hardcoded
@@ -1054,11 +446,13 @@ class BCJobDetailsUI(QtW.QWidget):
     """
     A pop-up window used to display more detailed information about a project, per job.
     """
+    # TODO: Add column for resolution
+    # TODO: Add column visibility selector
 
     def __init__(self, project, default_watts, power_cost, default_threads, default_ghz, main_ui):
         """
-        :type project: BeanProject
-        :param project: The BeanProject to break down
+        :type project: bL.BeanProject
+        :param project: The bL.BeanProject to break down
         :type default_watts: int
         :param default_watts: The default wattage set by the user, for when we don't have a node config.
         :type power_cost: float
@@ -1111,7 +505,8 @@ class BCJobDetailsUI(QtW.QWidget):
         self._tbl_jobs.setItemDelegateForColumn(6, delegate)
 
         # Column titles and sizing
-        self._tbl_jobs.setHorizontalHeaderLabels(["Job Name", "Date", "Frames", "Avg Time", "GHz-Hrs", "Cost", "$/Frame"])
+        self._tbl_jobs.setHorizontalHeaderLabels \
+            (["Job Name", "Date", "Frames", "Avg Time", "GHz-Hrs", "Cost", "$/Frame"])
         header = self._tbl_jobs.horizontalHeader()
         header.setSectionResizeMode(0, QtW.QHeaderView.Stretch)
         header.setSectionResizeMode(1, QtW.QHeaderView.ResizeToContents)
@@ -1206,7 +601,7 @@ class BCNodeDetailsUI(QtW.QWidget):
 
     def __init__(self, dataset, default_watts, power_cost, default_threads, default_ghz):
         """
-        :type dataset: Bean or BeanProject
+        :type dataset: bL.Bean or bL.BeanProject
         :param dataset: The job or project to break down
         :type default_watts: int
         :param default_watts: The default wattage set by the user, for when we don't have a node config.
@@ -1226,7 +621,7 @@ class BCNodeDetailsUI(QtW.QWidget):
         self._default_threads = default_threads
         self._default_ghz = default_ghz
 
-        if isinstance(dataset, BeanProject):
+        if isinstance(dataset, bL.BeanProject):
             for job in dataset.jobs.values():
                 job_node_stats = job.node_stats
                 # We need to somewhat tediously combine all of this project's jobs' node statistics, since they're
@@ -1268,7 +663,7 @@ class BCNodeDetailsUI(QtW.QWidget):
                         self._node_stats[node_name]["frames"].extend(node["frames"])
                         self._node_stats[node_name]["time_total"] += node["time_total"]
 
-        elif isinstance(dataset, Bean):
+        elif isinstance(dataset, bL.Bean):
             # We still need to iterate over this data, making sure to clean up any missing fields
             # Slightly simplified, since we're only dealing with a single job
             for node in dataset.node_stats.values():
@@ -1303,7 +698,7 @@ class BCNodeDetailsUI(QtW.QWidget):
                 self._node_stats[node_name]["threads"] = node_threads
                 self._node_stats[node_name]["ghz"] = node_ghz
         else:
-            raise TypeError("Expected either a Bean or BeanProject, got %s" % type(dataset))
+            raise TypeError("Expected either a bL.Bean or bL.BeanProject, got %s" % type(dataset))
 
         self._layout_main = QtW.QVBoxLayout()
         self.setLayout(self._layout_main)
@@ -1399,10 +794,10 @@ class BCMergeDialog(QtW.QDialog):
 
     def __init__(self, proj_main, proj_list, parent=None):
         """
-        :type proj_main: BeanProject, str
-        :param proj_main: The project which initiated the merge, either a BeanProject or its name as a string.
+        :type proj_main: bL.BeanProject, str
+        :param proj_main: The project which initiated the merge, either a bL.BeanProject or its name as a string.
         Will be excluded from the selection list.
-        :type proj_list: list[BeanProject], list[str]
+        :type proj_list: list[bL.BeanProject], list[str]
         :param proj_list: A list of projects to offer as options, either as BeanProjects or strings.
         :param parent:
         """
@@ -1415,16 +810,18 @@ class BCMergeDialog(QtW.QDialog):
         self._selection = None
         self._mode = None
 
-        if isinstance(proj_main, BeanProject):
+        if isinstance(proj_main, bL.BeanProject):
             self._proj_main = proj_main.name
         elif type(proj_main) is str:
             self._proj_main = proj_main
         else:
-            raise TypeError("Was expecting a string or BeanProject, got %s" % type(proj_main))
+            raise TypeError("Was expecting a string or bL.BeanProject, got %s" % type(proj_main))
+
+        self.setWindowTitle("Merge %s" % self._proj_main)
 
         self._proj_list = []
         for item in proj_list:
-            if isinstance(item, BeanProject):
+            if isinstance(item, bL.BeanProject):
                 if item.name == self._proj_main:
                     continue
                 self._proj_list.append(item.name)
@@ -1433,7 +830,7 @@ class BCMergeDialog(QtW.QDialog):
                     continue
                 self._proj_list.append(item)
             else:
-                raise TypeError("Was expecting a string or BeanProject, got %s" % type(proj_main))
+                raise TypeError("Was expecting a string or bL.BeanProject, got %s" % type(proj_main))
 
         # ---------------------------------------------------
         #                 Widget Construction
@@ -1441,7 +838,7 @@ class BCMergeDialog(QtW.QDialog):
 
         self._list_widget = QtW.QListWidget()
         self._list_widget.addItems(self._proj_list)
-        self._btn_merge = QtW.QPushButton("Merge Into Selection")
+        self._btn_merge = QtW.QPushButton("Select Projects...")
         self._btn_cancel = QtW.QPushButton("Cancel")
 
         # ---------------------------------------------------
@@ -1460,27 +857,46 @@ class BCMergeDialog(QtW.QDialog):
         #                   Widget Styling
         # ---------------------------------------------------
 
+        self._btn_merge.setDisabled(True)
         self._list_widget.setSortingEnabled(True)
+        self._list_widget.sortItems()
+        self._list_widget.setSelectionMode(QtW.QAbstractItemView.SelectionMode.ExtendedSelection)
 
         # ---------------------------------------------------
         #                 Widget Connections
         # ---------------------------------------------------
 
+        self._list_widget.itemSelectionChanged.connect(self._selection_handler)
         self._btn_merge.pressed.connect(self._merge_handler)
         self._btn_cancel.pressed.connect(self.reject)
 
         # ---------------------------------------------------
         #                   End of Init
 
+    def _selection_handler(self):
+        items = self._list_widget.selectedItems()
+        count = len(items)
+        if count == 0:
+            self._btn_merge.setDisabled(True)
+            self._btn_merge.setText("Select Projects...")
+        elif count == 1:
+            self._btn_merge.setDisabled(False)
+            self._btn_merge.setText("Merge %s into %s" % (self._proj_main, items[0].text()))
+            self._mode = 0
+        else:
+            self._btn_merge.setDisabled(False)
+            self._btn_merge.setText("Merge Selection into %s" % self._proj_main)
+            self._mode = 1
+
     def _merge_handler(self):
-        try:
-            self._selection = self._list_widget.selectedItems()[0].text()
-            self.accept()
-        except IndexError:
-            _log.warning("You must select a project to merge into!")
+        self._selection = []
+        for item in self._list_widget.selectedItems():
+            self._selection.append(item.text())
+
+        self.accept()
 
     @property
-    def selection(self):
+    def selection(self) -> list:
         return self._selection
 
     @property
@@ -1499,7 +915,7 @@ class BCMultiMergeDialog(QtW.QDialog):
         proj_list MUST conform to this structure, where the first KEY is the pulze metadata proj code and
         the second KEY is the alternate code.  The second VALUE should be a list of jobs that match that pattern.
         {PROJ_CODE: {
-        PROJ_A: [...], 
+        PROJ_A: [...],
         PROJ_B: [...]
         ...}}
         :type review_queue: dict
@@ -1528,6 +944,7 @@ class BCMultiMergeDialog(QtW.QDialog):
         # ---------------------------------------------------
 
         layout = QtW.QVBoxLayout()
+        layout.setObjectName("mainLayout")
 
         # Use outer layout so we can add a stretch after our project list contents
         scroll_wrapper = QtW.QVBoxLayout()
@@ -1551,11 +968,12 @@ class BCMultiMergeDialog(QtW.QDialog):
         # ---------------------------------------------------
 
         # Layout margins have to be hardcoded
-        layout.setMargin(0)
         scroll_wrapper.setMargin(10)
         scroll_wrapper.setSpacing(10)
         self._scroll.setWidgetResizable(True)
-        self._scroll.setMinimumSize(200, 150)
+        self._scroll.setMinimumSize(250, 300)
+
+        self.setStyleSheet(style_main)
 
         # ---------------------------------------------------
         #                 Widget Connections
@@ -1586,7 +1004,7 @@ class BCMultiMergeDialog(QtW.QDialog):
         :param proj: Pulze-assigned Project code
         :type alt: str
         :param alt: Filename-derived Project code
-        :type jobs: list[Bean]
+        :type jobs: list[bL.Bean]
         :param jobs: A list of jobs (as Beans) matching this naming pattern
         """
 
@@ -1657,6 +1075,8 @@ class BeanCounterUI(QtW.QMainWindow):
         self._node_details_ui = None
         self._app = app
 
+        self._progress_bar_flag = False
+
         # ---------------------------------------------------
         #                 Widget Construction
         # ---------------------------------------------------
@@ -1666,6 +1086,7 @@ class BeanCounterUI(QtW.QMainWindow):
         self.setCentralWidget(main_widget)
         self._status_bar = self.statusBar()
         self._status_major = QtW.QLabel()
+        self._progress_bar = QtW.QProgressBar()
 
         # Path Selection
         lbl_archive = QtW.QLabel("Pulze Repo:")
@@ -1681,7 +1102,7 @@ class BeanCounterUI(QtW.QMainWindow):
         self._page_database = QtW.QWidget()
         self._page_settings = QtW.QWidget()
         self._tab_widget.addTab(self._page_scan_jobs, "Scan New Jobs")
-        self._tab_widget.addTab(self._page_database, "Archived Stats")
+        self._tab_widget.addTab(self._page_database, "Database Stats")
         self._tab_widget.addTab(self._page_settings, "Settings")
         self._tab_widget.setObjectName("navMain")
         self._page_scan_jobs.setObjectName("Page")
@@ -1737,7 +1158,8 @@ class BeanCounterUI(QtW.QMainWindow):
         # Main Layout
         layout = QtW.QVBoxLayout(main_widget)
         layout.setObjectName("mainLayout")
-        self._status_bar.addWidget(self._status_major)
+        self._status_bar.addPermanentWidget(self._progress_bar, 2)
+        # self._status_bar.addWidget(self._status_major)
 
         lbl_repo_layout = QtW.QHBoxLayout()
         lbl_repo_layout.addWidget(lbl_archive)
@@ -1827,72 +1249,11 @@ class BeanCounterUI(QtW.QMainWindow):
         # ---------------------------------------------------
 
         # Window Setup
-        self.setWindowTitle("Bean Counter - v%s" % version)
+        self.setWindowTitle("bL.Bean Counter - v%s" % bVars.version)
+        self._progress_bar.setAlignment(Qt.AlignCenter)
+        self._progress_bar.hide()
 
-        # Main Style Sheet
-        style = """
-
-            QLayout {
-                margin: 0px;
-            }
-
-            #mainLayout {
-                margin: 10px;
-            }
-
-            #h1 {
-                font: 14px;
-            }
-
-            #ReadOnly {
-                background: rgba(0,0,0,0);
-                border: none;
-                color: #111111;
-                text-align: left;
-            }
-            
-            QTabWidget #Page {
-            }
-            
-            QTabWidget::pane {
-                border: 1px solid #CCCCCC;
-                background: #EFEFEF;
-            }
-            
-            QTabWidget::tab-bar {
-                bottom: -1px;
-            }
-            
-            QTabBar::tab {
-                border: 1px solid #CCCCCC;
-                padding: 3px;
-                padding-left: 7px;
-                padding-right: 7px;
-                margin-left: -1px;
-                
-                vertical-align: top;
-            }
-            
-            QTabBar::tab:first {
-                margin-left: 0px;
-            }
-            
-            QTabBar::tab:selected {
-                background: #EFEFEF;
-                border-bottom: 0px;
-            }
-            
-            QTabBar::tab:!selected {
-                background: #DDDDDD;
-                margin-top: 5px;
-            }
-            
-            QScrollArea {
-                border: 0px;
-            }
-
-        """
-        self.setStyleSheet(style)
+        self.setStyleSheet(style_main)
 
         # Directories
         self._le_path_pulze.setReadOnly(True)
@@ -1997,13 +1358,29 @@ class BeanCounterUI(QtW.QMainWindow):
 
     @Slot(str)
     def status_minor(self, text):
-        self._status_bar.showMessage(text)
+        if self._progress_bar_flag:
+            self._progress_bar.setFormat(text)
+        else:
+            self._status_bar.showMessage(text)
 
-    @Slot(str)
-    def status_major(self, text):
-        self._status_major.setText(text)
+    @Slot(int, int)
+    def status_progress_show(self, maximum, value):
+        self._progress_bar.setValue(value)
+        self._progress_bar.setMaximum(maximum)
+        self._progress_bar_flag = True
+        self._progress_bar.show()
 
-    @Slot(BeanProject)
+    def status_progress_hide(self):
+        self._progress_bar.hide()
+        self._progress_bar_flag = False
+        self._progress_bar.setValue(0)
+        self._progress_bar.setMaximum(0)
+
+    @Slot(int)
+    def status_prog_set_value(self, value):
+        self._progress_bar.setValue(value)
+
+    @Slot(bL.BeanProject)
     def add_proj(self, project):
         new_proj = BeanProjectWidget(project)
         new_proj.setProperty("Title", "project")
@@ -2013,7 +1390,7 @@ class BeanCounterUI(QtW.QMainWindow):
 
         self._proj_scroll_layout.addWidget(new_proj)
 
-    @Slot(BeanProject)
+    @Slot(bL.BeanProject)
     def remove_proj(self, project):
         project.widget.deleteLater()
 
@@ -2034,10 +1411,10 @@ class BeanCounterUI(QtW.QMainWindow):
         for proj in projects_keys:
             self._proj_scroll_layout.addWidget(projects_list[proj].widget)
 
-    @Slot(BeanProject)
+    @Slot(bL.BeanProject)
     def open_merge_dialog(self, proj_main):
         """
-        :type proj_main: BeanProject
+        :type proj_main: bL.BeanProject
         :param proj_main: The Project which initiated the merge
         """
         merge_dialog = BCMergeDialog(proj_main, self._beancounter.projects.values(), parent=self)
@@ -2045,7 +1422,8 @@ class BeanCounterUI(QtW.QMainWindow):
         dialog_return = merge_dialog.exec_()
         if dialog_return:
             merge_selection = merge_dialog.selection
-            self._beancounter.merge_projects(proj_main.name, merge_selection)
+            merge_mode = merge_dialog.mode
+            self._beancounter.merge_projects(proj_main.name, merge_selection, merge_mode)
 
     @Slot(dict)
     def open_multimerge_dialog(self, review_queue):
@@ -2064,11 +1442,11 @@ class BeanCounterUI(QtW.QMainWindow):
 
         self.sort_proj_list()
 
-    @Slot(BeanProject)
+    @Slot(bL.BeanProject)
     def open_job_details(self, proj):
         """
-        :type proj: BeanProject
-        :param proj: The BeanProject to show a job breakdown for.
+        :type proj: bL.BeanProject
+        :param proj: The bL.BeanProject to show a job breakdown for.
         """
         if self._proj_details_ui is not None:
             self._proj_details_ui.deleteLater()
@@ -2080,12 +1458,12 @@ class BeanCounterUI(QtW.QMainWindow):
                                                self)
         _log.debug("Opening job details for %s" % proj.name)
 
-    @Slot(BeanProject)
-    @Slot(Bean)
+    @Slot(bL.BeanProject)
+    @Slot(bL.Bean)
     def open_node_details(self, dataset):
         """
-        :type dataset: Bean or BeanProject
-        :param dataset: The Bean or BeanProject to show a performance breakdown for.
+        :type dataset: bL.Bean or bL.BeanProject
+        :param dataset: The bL.Bean or bL.BeanProject to show a performance breakdown for.
         """
         if self._node_details_ui is not None:
             self._node_details_ui.deleteLater()
@@ -2160,7 +1538,6 @@ class BeanCounterUI(QtW.QMainWindow):
     def _scan_dir_handler(self):
         self._btn_scan.setDisabled(True)
         self._btn_scan.hide()
-        # self._proj_scrollarea.show()
         self.scan_dir.emit()
 
     @Slot()
@@ -2174,7 +1551,7 @@ class BeanCounterUI(QtW.QMainWindow):
     def _list_ui_projects(self):
         count = self._proj_scroll_layout.count()
         widgets = []
-        for i in range(count-1):
+        for i in range(count -1):
             widgets.append(self._proj_scroll_layout.itemAt(i))
         _log.debug("UI has %d project widgets \n %s" % (count, widgets))
 
@@ -2229,699 +1606,3 @@ class BeanCounterUI(QtW.QMainWindow):
         self._beancounter.shutdown()
 
         event.accept()
-
-
-# ------------------------------
-#          Main Class
-# ------------------------------
-class BeanCounter(QObject):
-
-    status_major = Signal(str)
-    status_minor = Signal(str)
-    add_proj = Signal(BeanProject)
-    sort_proj_list = Signal()
-    scan_dir_failed = Signal()
-    scan_dir_changed = Signal()
-    init_multi_merge = Signal(dict)
-
-    def __init__(self, app):
-        super().__init__()
-
-        # ---------------------------------------------------
-        #                    Logger Setup
-        # ---------------------------------------------------
-
-        # Attach the console logger (DEV ONLY) (JK)
-        if not compiled or True:
-            console_handler = bean_loggers.LogToConsole()
-            console_handler.setLevel(logging.DEBUG)
-            _log_root.addHandler(console_handler)
-
-        # ---------------------------------------------------
-        #                     App Setup
-        # ---------------------------------------------------
-
-        # These will potentially be overwritten by the user settings, when it's loaded
-        # self._default_wattage = 200
-        # self._default_threads = 30
-        # self._default_ghz = 3.4
-        # self._power_cost = 0.16
-        self._default_wattage = 0
-        self._default_threads = 0
-        self._default_ghz = 0.0
-        self._power_cost = 0.0
-        self._config_nodes = {}
-
-        self._projects = {}
-        self._pulze_path = None
-        self._database_path = None
-        self._database = None
-        if compiled:
-            self._beancounter_directory = Path(os.path.expandvars("%LocalAppData%"), "BDF", "BeanCounter")
-        else:
-            self._beancounter_directory = Path("./").absolute()
-
-        self._load_settings()
-        self._load_node_config()
-
-        self._app = app
-        self._beancounter_ui = BeanCounterUI(self, app)
-        self._beancounter_ui.scan_dir.connect(self.scan_dir)
-        self._beancounter_ui.export_db.connect(self.export_database)
-        self.scan_dir_failed.connect(self._beancounter_ui.scan_dir_reset)
-        self.scan_dir_changed.connect(self._beancounter_ui.scan_dir_reset)
-        self.status_major.connect(self._beancounter_ui.status_major)
-        self.status_minor.connect(self._beancounter_ui.status_minor)
-        self.add_proj.connect(self._beancounter_ui.add_proj)
-        self.sort_proj_list.connect(self._beancounter_ui.sort_proj_list)
-        self.init_multi_merge.connect(self._beancounter_ui.open_multimerge_dialog)
-
-        self._beancounter_ui.show()
-        # ---------------------------------------------------
-        #                     End of Init
-
-    # ---------------------------------------------------
-    #                   Methods / Slots
-    # ---------------------------------------------------
-
-    def scan_dir(self, path=None):
-        """
-        Runs _scan_dir() in a thread
-        :type path: Path
-        :param path: Path to the PulzeRepository directory to be scanned.  If specified, override the path in memory.
-        """
-
-        if path is None:
-            path = self.pulze_path
-
-        thread_name = "SCAN_DIR"
-        thread = threading.Thread(target=self._scan_dir, args=(path,), name=thread_name)
-        thread.daemon = True
-        thread.start()
-
-    def _scan_dir(self, path):
-        """
-        Scans the given directory for an archive, then for .json files
-        :type path: Path
-        :param path: Path to the PulzeRepository directory to be scanned
-        """
-        pulze_dir = path
-        archive_dir = pulze_dir / r"jobs\archive"
-        self._projects = {}
-        if not archive_dir.exists():
-            _log.error("The specified Pulze Repository does not have an archive!")
-            self.status_minor.emit("Could not find Pulze Job Archive!")
-            self.scan_dir_failed.emit()
-            return
-
-        scan_dir_start = time.perf_counter()
-
-        _log.info('Checking for jobs in "%s"...' % archive_dir)
-
-        jobs = self._collect_jobs(archive_dir)
-        _log.info("Found %d jobs" % len(jobs))
-
-        review_queue = {}
-
-        for job in jobs:
-            job = Bean(job, self._config_nodes)
-            try:
-                self._projects[job.proj].add_job(job)
-            except KeyError:
-                self._projects[job.proj] = BeanProject(name=job.proj)
-                self._projects[job.proj].add_job(job)
-                self.status_minor.emit("Added %s" % job.proj)
-
-            # Detect discrepancies in project code, flag for user review
-            if job.proj != job.proj_alt:
-                try:
-                    review_queue[job.proj][job.proj_alt].append(job)
-                except KeyError:
-                    if job.proj in review_queue.keys():
-                        review_queue[job.proj][job.proj_alt] = [job]
-                    else:
-                        review_queue[job.proj] = {job.proj_alt: [job]}
-
-        projects_log = "\nProjects:\n"
-
-        proj_keys = list(self._projects.keys())
-        proj_keys.sort()
-        for project in proj_keys:
-            self.add_proj.emit(self._projects[project])
-
-            projects_log += "  - %s\n" % project
-
-        scan_dir_end = time.perf_counter()
-        _log.info("Found %d Projects" % len(self._projects.keys()))
-        _log.debug(projects_log)
-
-        # Review Queue
-        # Should indicate how many other jobs are in each project, if any
-        for proj in review_queue.keys():
-            for proj_alt in review_queue[proj].keys():
-                _log.warning("%d Jobs with PROJ mis-match [%s / %s]!" % (len(review_queue[proj][proj_alt]), proj, proj_alt))
-        self.init_multi_merge.emit(review_queue)
-
-        _log.info("Done in %.2f seconds" % (scan_dir_end - scan_dir_start))
-        self.status_minor.emit("Found %d Projects in %.2f seconds" % (len(self._projects.keys()), scan_dir_end - scan_dir_start))
-
-        # self.sort_proj_list.emit()  # Redundant, since we are sorting the list before adding any projects to the UI
-
-    def _collect_jobs(self, tgt_dir):
-        """
-        Scans a directory and its subdirectories for Pulze Render Manager JSON files
-        :param tgt_dir:
-        :return: A List of Paths to the discovered jobs
-        """
-
-        jobs = []
-
-        with os.scandir(tgt_dir) as entries:
-            for entry in entries:
-
-                entry = Path(entry)
-                # _log.info('Checking "%s"...' % entry.name)
-
-                # Recurse into subdirectories
-                if entry.is_dir():
-                    jobs = jobs + self._collect_jobs(entry)
-
-                elif entry.suffix == ".json":
-                    jobs.append(entry)
-
-        return jobs
-
-    def merge_projects(self, proj_main, proj_list, mode=0):
-        """
-        :type proj_main: str
-        :param proj_main: The name of the Project that initiated the merge
-        :type proj_list: list or str
-        :param proj_list: The names of Projects selected for merging
-        :type mode: int 0-1
-        :param mode: 0 = Merge proj_main into the selected project, 1 = Merge the selected project(s) into proj_main
-        """
-
-        if mode == 0:
-            merge_target = proj_list
-            merge_list = proj_main
-        else:
-            merge_target = proj_main
-            merge_list = proj_list
-
-        # Convert name of project to actual BeanProject, creating it if required
-        try:
-            merge_target = self._projects[merge_target]
-        except KeyError:
-            self._projects[merge_target] = BeanProject(merge_target)
-            self.add_proj(self._projects[merge_target])
-
-        # If we get passed a single project instead of a list, just stuff it in one
-        if type(merge_list) is str:
-            merge_list = [merge_list]
-
-        for proj_name in merge_list:
-            # Convert name of project to actual BeanProject
-            proj = self._projects[proj_name]
-
-            for job in proj.jobs:
-                job.proj = merge_target.name
-                merge_target.add_job(proj.get_job(job))
-
-            # Remove the merged project from memory / UI
-            self._beancounter_ui.remove_proj(proj)
-            del(self._projects[proj.name])
-
-        merge_target.update_stats()
-        merge_target.widget.update_details()
-
-    def move_jobs(self, jobs, proj_dest, proj_src=None):
-        """
-        Moves the job(s) to the Project specified in proj_dest.  If proj_src is unassigned, then try to find the job(s)
-        in the current list of Projects (may be very slow!).
-        :type jobs: Bean or list
-        :param jobs: The Job or a list of Jobs to move
-        :type proj_dest: BeanProject or str
-        :param proj_dest: The Project to move jobs into
-        :type proj_src: BeanProject or str
-        :param proj_src: The Project the job(s) are currently in.  Optional but recommended.
-        :return: None
-        """
-        # _log.debug("move_jobs called with:\njobs: %s\nproj_dest: %s\nproj_src: %s" % (jobs, proj_dest, proj_src))
-
-        if type(jobs) is Bean:
-            jobs = [jobs]
-
-        if type(proj_src) is str:
-            try:
-                proj_src = self._projects[proj_src]
-            except KeyError:
-                _log.error("Project %s does not exist! Aborting move" % proj_src)
-                return
-
-        if type(proj_dest) is str:
-            try:
-                proj_dest = self._projects[proj_dest]
-            except KeyError:
-                _log.info("Creating Project %s..." % proj_dest)
-                proj_dest = BeanProject(proj_dest)
-                self._projects[proj_dest.name] = proj_dest
-                self.add_proj.emit(proj_dest)
-
-        if proj_src is None:
-            # Maybe it'll be easy?
-            try:
-                proj_src = self.projects[jobs[0].proj]
-            except KeyError:
-                # Nope. Here we go...
-                x = jobs[0]
-                for proj in self.projects.values():
-                    if proj.get_job(x.job_id) is None:
-                        continue
-                    proj_src = proj
-                    break
-                if proj_src is None:
-                    _log.error("Could not find source project for job! Aborting move | %s" % x)
-                    return
-
-        for x in jobs:
-            job = proj_src.get_job(x.job_id)
-            if job is not None:
-                job.proj = proj_dest.name
-                proj_src.remove_job(x.job_id)
-                proj_dest.add_job(job)
-
-        proj_src.update_stats()
-        proj_src.widget.update_details()
-        proj_dest.update_stats()
-        proj_dest.widget.update_details()
-
-        if proj_src.job_count == 0:
-            self._beancounter_ui.remove_proj(proj_src)
-            del(self._projects[proj_src.name])
-
-    # Saving / Loading
-
-    def _save_settings(self, save_default=False):
-        """
-        This saves the current user settings to a YAML file
-        :param save_default: When True, save as the 'default' (backup) config
-        """
-
-        _log.info('Saving Config')
-
-        # Get Settings
-        cfg = {"paths": {},
-               "defaults": {}}
-
-        # Must convert these to Strings before they can be written, safe_dump will not attempt to serialize complex objs
-        cfg["paths"]["pulze_path"] = str(self.pulze_path)
-        cfg["paths"]["database_path"] = str(self.database_path)
-
-        # These should already be ints or floats
-        cfg["defaults"]["default_wattage"] = self.default_wattage
-        cfg["defaults"]["power_cost"] = self.power_cost
-        cfg["defaults"]["default_threads"] = self.default_threads
-        cfg["defaults"]["default_ghz"] = self.default_ghz
-
-        # Save to disk, adding to manifest if it's a new file
-        # Set filename depending on save_default arg
-        cfg_name = "beanCounter_settings_default.yaml" if save_default else "beanCounter_settings.yaml"
-        cfg_path = Path(self._beancounter_directory, cfg_name)
-        add_to_manifest = False
-        try:
-            if not cfg_path.exists() and not save_default:
-                add_to_manifest = True
-            with open(file=cfg_path, mode="w") as file:
-                yaml.safe_dump(data=cfg, stream=file)
-        except IOError:
-            _log.exception('Unable to write config to disk!')
-            return
-        except Exception:
-            _log.exception('Unknown error while saving config to disk!')
-            return
-
-        # if add_to_manifest:
-        #     manifest_path = Path(self._pumpkin_directory, "pumpkin_client.man")
-        #     if manifest_path.exists():
-        #         with open(manifest_path, "a+") as manifest:
-        #             manifest.write("\n\n#%s|%s" % ("CONFIG", cfg_path))
-
-        _log.info('Config saved to %s' % cfg_path)
-
-    def _load_settings(self, path=None):
-        """
-        Loads the BeanCounter settings config file into memory.  If path is unspecified, try the default location.
-        :param path: Optional Path to the settings config to be loaded.
-        :type path: Path
-        :return: None
-        """
-
-        if path is None:
-            cfg_path = Path(self._beancounter_directory, "beanCounter_settings.yaml")
-        else:
-            cfg_path = path
-
-        # Load the file into memory
-        _log.info("Loading settings file [%s]" % cfg_path)
-        with open(cfg_path) as file:
-            cfg = yaml.safe_load(file)
-
-        # Parse the settings
-        _log.debug("Parsing settings...")
-        try:
-            paths = cfg["paths"]
-        except KeyError:
-            _log.warning("Could not load any Paths from settings file!")
-            paths = None
-
-        try:
-            defaults = cfg["defaults"]
-        except KeyError:
-            _log.warning("Could not load any defaults from settings file!")
-            defaults = None
-
-        # Paths
-        if paths is not None:
-            try:
-                self.pulze_path = Path(paths["pulze_path"])
-            except(KeyError, ValueError):
-                _log.warning("Could not load path to Pulze Repository from settings file!")
-
-            try:
-                self.database_path = Path(paths["database_path"])
-            except(KeyError, ValueError):
-                _log.warning("Could not load path to BeanCounter Database from settings file!")
-
-        # Default Settings
-        if defaults is not None:
-            # WATTS
-            try:
-                self.default_wattage = defaults["default_wattage"]
-            except(KeyError, ValueError):
-                _log.warning("Error reading default wattage from settings file, should be an integer!")
-
-            # POWER COST
-            try:
-                self.power_cost = defaults["power_cost"]
-            except(KeyError, ValueError):
-                _log.warning("Error reading the cost of power from settings file, should be a float or integer!")
-
-            # THREADS
-            try:
-                self.default_threads = defaults["default_threads"]
-            except(KeyError, ValueError):
-                _log.warning("Error reading default threads from settings file, should be an integer!")
-
-            # GHZ
-            try:
-                self.default_ghz = defaults["default_ghz"]
-            except(KeyError, ValueError):
-                _log.warning("Error reading default CPU speed from settings file, should be a float or integer!")
-
-    def _load_node_config(self, path=None):
-        """
-        Loads the node config file into memory.  If path is unspecified, try the default location.
-        :param path: Optional Path to the node config to be loaded.
-        :type path: Path
-        :return: None
-        """
-
-        if path is None:
-            cfg_path = Path(self._beancounter_directory, "beanCounter_nodeConfig.yaml")
-        else:
-            cfg_path = path
-
-        _log.info("Loading node config file [%s]" % cfg_path)
-        # Load the file into memory
-        with open(cfg_path) as file:
-            cfg = yaml.load(file, yaml.SafeLoader)
-
-        # Parse the config
-        _log.debug("Parsing node config...")
-
-        config_nodes = {}
-        for entry in cfg:
-            # Check Metadata (currently just the valid_on date)
-            try:
-                valid_on = int(entry["metadata"]["valid_on"])
-                if len(str(valid_on)) != 8:
-                    raise ValueError
-            except ValueError:
-                _log.warning("valid_on date is not a valid integer, should be YYYYMMDD!  Falling back to 20230609")
-                valid_on = 20230609
-            except KeyError:
-                _log.warning("No valid_on date set in this config!  Falling back to 20230609")
-                valid_on = 20230609
-
-            # Check Nodes
-            nodes = []
-            for node in entry["nodes"]:
-                # IP
-                try:
-                    node_ip = str(node["ip"])
-                except(ValueError, KeyError):
-                    # No point saving a config for a node we can't map
-                    _log.warning("Config entry missing node IP!!  Skipping")
-                    continue
-
-                # NAME
-                try:
-                    node_name = str(node["name"])
-                except(ValueError, KeyError):
-                    _log.warning("Error reading name of %s, will fall back on IP" % node_ip)
-                    node_name = node_ip
-
-                # WATTS
-                try:
-                    node_watts = int(node["watts"])
-                except(ValueError, KeyError):
-                    _log.warning("Error reading wattage in config for node %s, should be a whole integer" % node_name)
-                    node_watts = self._default_wattage
-
-                # THREADS
-                try:
-                    node_threads = int(node["threads"])
-                except(ValueError, KeyError):
-                    _log.warning("Error reading threads in config for node %s, should be a whole integer" % node_name)
-                    node_threads = self._default_threads
-
-                # GHZ
-                try:
-                    node_ghz = float(node["ghz"])
-                except(ValueError, KeyError):
-                    _log.warning("Error reading GHz in config for node %s, should be a float or integer" % node_name)
-                    node_ghz = self._default_ghz
-
-                nodes.append({"ip": node_ip,
-                              "name": node_name,
-                              "watts": node_watts,
-                              "threads": node_threads,
-                              "ghz": node_ghz})
-
-            for node in nodes:
-                config_nodes[node["ip"]] = node
-
-            self._config_nodes[valid_on] = config_nodes
-            _log.info("Parsed config information for %d nodes, valid from %d" % (len(nodes), valid_on))
-
-    def export_database(self):
-        """
-        TEMP
-        Writes the currently scanned projects and jobs to an XML file, based on the user's BeanCounter Database setting
-        """
-
-        _log.info("Converting projects to XML...")
-
-        db_tree = ETree.ElementTree(ETree.Element("BEANCOUNTER_DATABASE"))
-        db_root = db_tree.getroot()
-        el_projects = ETree.SubElement(db_root, "PROJECTS")
-        for project in self.projects.values():
-            el_projects.append(project.convert_to_xml())
-
-        _log.info("Done.")
-
-        self._xml_indent(db_root)
-
-        db_tree.write(self.database_path, encoding="utf-8")
-
-        _log.info("Database saved to %s" % self.database_path)
-
-    def shutdown(self):
-        """
-        Take care of anything we need to before returning to the UI's closeEvent, such as updating configs or the DB
-        :return: True
-        """
-        _log.info("Shutting down...")
-        self._save_settings()
-        _log.info("Done")
-        return True
-
-    # XML Utilities
-
-    def _xml_indent(self, el, depth=0):
-        """
-        Formats an XML ETree with newlines and indents.
-        :param el: Root element of XML tree.
-        :param depth: Used for recursive calls, stores depth in tree.
-        :return: None - Operates on existing tree.
-        """
-        # Prep newline and indent for child elements
-        i = "\n" + depth * "\t"
-
-        if len(el):
-            # Add newline and additional indent before sub-elements
-            if el.text:
-                el.text = el.text + i + "\t"
-            else:
-                el.text = i + "\t"
-
-            # Add newline after closing tag
-            el.tail = i
-            # Use same variable so that the last element in loop will remain accessible
-            for el in el:
-                self._xml_indent(el, depth + 1)
-            # Done looping, de-indent the last child element in the loop
-            el.tail = i
-
-        # If there aren't sub-elements, just add a newline
-        else:
-            el.text = ""
-            if not el.tail or not el.tail.strip():
-                el.tail = i
-
-    # ---------------------------------------------------
-    #                     Properties
-    # ---------------------------------------------------
-
-    @property
-    def pulze_path(self):
-        return self._pulze_path
-
-    @pulze_path.setter
-    def pulze_path(self, path):
-        """
-        :type path: Path
-        :param path: Path to the Desired/Pulze/Repository
-        """
-        if not isinstance(path, Path):
-            _log.error("Expected type Path, but got %s" % type(path))
-            return
-
-        self._pulze_path = path
-        _log.info("Updated Pulze Path to [%s]" % os.path.expandvars(path))
-        self.status_minor.emit("Updated Pulze Path to [%s]" % os.path.expandvars(path))
-
-        # Clear the Projects list, both internally and in the GUI
-        for proj in self.projects.values():
-            self._beancounter_ui.remove_proj(proj)
-        self._projects = {}
-
-        self.scan_dir_changed.emit()
-
-    @property
-    def database_path(self):
-        return self._database_path
-
-    @database_path.setter
-    def database_path(self, path):
-        """
-        :type path: Path
-        :param path: Path to the BeanCounter Database file
-        """
-        if not isinstance(path, Path):
-            _log.error("Expected type Path, but got %s" % type(path))
-            return
-
-        self._database_path = path
-        _log.info("Updated Database Path to [%s]" % os.path.expandvars(path))
-        self.status_minor.emit("Updated Database Path to [%s]" % os.path.expandvars(path))
-
-    @property
-    def projects(self):
-        return self._projects
-
-    @property
-    def default_wattage(self):
-        return self._default_wattage
-
-    @default_wattage.setter
-    def default_wattage(self, watts):
-        """
-        :type watts: str or int
-        :param watts: The wattage to use for nodes with no config, should be a whole number.
-        """
-        try:
-            self._default_wattage = int(watts)
-            _log.info("Updated default wattage to %d" % self.default_wattage)
-            self.status_minor.emit("Default Wattage set to %d" % self.default_wattage)
-        except ValueError:
-            _log.warning("Could not update default wattage, failed to convert %s to int!" % watts)
-            self.status_minor.emit("ERROR: Default wattage not an int!")
-
-    @property
-    def power_cost(self):
-        return self._power_cost
-
-    @power_cost.setter
-    def power_cost(self, cost):
-        """
-        :type cost: float or str
-        :param cost: The cost of power in $/kWh
-        """
-        try:
-            self._power_cost = float(cost)
-            _log.info("Updated cost of power to $%s/kWh" % str(self.power_cost))
-            self.status_minor.emit("Cost of Power set to %s/kWh" % str(self.power_cost))
-        except ValueError:
-            _log.warning("Could not update power cost, failed to convert %s to float!" % cost)
-            self.status_minor.emit("ERROR: Power cost not an int or float!")
-
-    @property
-    def default_threads(self):
-        return self._default_threads
-
-    @default_threads.setter
-    def default_threads(self, threads):
-        """
-        :type threads: int or str
-        :param threads: The CPU thread count to use for nodes with no config, should be a whole number.
-        """
-        try:
-            self._default_threads = int(threads)
-            _log.info("Updated default CPU Threads to %s" % str(self.default_threads))
-            self.status_minor.emit("Default CPU Threads set to %d" % self.default_threads)
-        except ValueError:
-            _log.warning("Could not update default CPU Threads, failed to convert %s to int!" % threads)
-            self.status_minor.emit("ERROR: CPU Threads not an int!")
-
-    @property
-    def default_ghz(self):
-        return self._default_ghz
-
-    @default_ghz.setter
-    def default_ghz(self, ghz):
-        """
-        :type ghz: float or str
-        :param ghz: The CPU speed to use for nodes with no config, in GHz
-        """
-        try:
-            self._default_ghz = float(ghz)
-            _log.info("Updated default CPU Speed to %.1f GHz" % self.default_ghz)
-            self.status_minor.emit("Default CPU Speed set to %.1f GHz" % self.default_ghz)
-        except ValueError:
-            _log.warning("Could not update default CPU Speed, failed to convert %s to float!" % ghz)
-            self.status_minor.emit("ERROR: CPU Speed not a float!")
-
-
-print("Setting up QApplication...")
-# Create the Qt Application
-app = QtW.QApplication(argv)
-
-print("Setting up BeanCounter...")
-# Create and show the UI
-beancounter = BeanCounter(app)
-
-print("You should be seeing BeanCounter logs by now")
-print("Running QApplication")
-# Run the main Qt Loop
-sys.exit(app.exec_())
