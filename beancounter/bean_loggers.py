@@ -21,7 +21,7 @@ class LogToConsole(logging.Handler):
         super(LogToConsole, self).__init__()
 
         # Set up format for this handler
-        self.setFormatter(logging.Formatter('[%(asctime)s] %(levelname)s - %(message)s',
+        self.setFormatter(logging.Formatter('[%(asctime)s] %(name)s %(levelname)s - %(message)s',
                                             '%y%m%d %H:%M:%S'))
 
         self._emit_lock = threading.Lock()

@@ -607,6 +607,8 @@ class BeanCounter(QObject):
     prog_show = Signal(int, int)
     prog_hide = Signal()
     prog_set_value = Signal(int)
+    set_ui_lock = Signal(bool)
+    enable_send_to_db = Signal()
 
     def __init__(self, app):
         super().__init__()
@@ -652,6 +654,8 @@ class BeanCounter(QObject):
         self.status_minor.connect(self._beancounter_ui.status_minor)
         self.prog_show.connect(self._beancounter_ui.status_progress_show)
         self.prog_hide.connect(self._beancounter_ui.status_progress_hide)
+        self.set_ui_lock.connect(self._beancounter_ui.set_lock)
+        self.enable_send_to_db.connect(self._beancounter_ui.enable_send_to_db)
         self.prog_set_value.connect(self._beancounter_ui.status_prog_set_value)
         self.add_proj.connect(self._beancounter_ui.add_proj)
         self.sort_proj_list.connect(self._beancounter_ui.sort_proj_list)
@@ -686,6 +690,7 @@ class BeanCounter(QObject):
         :type path: Path
         :param path: Path to the PulzeRepository directory to be scanned
         """
+        self.set_ui_lock.emit(True)
         pulze_dir = path
         archive_dir = pulze_dir / r"jobs\archive"
         self._projects = {}
@@ -748,11 +753,15 @@ class BeanCounter(QObject):
         for proj in review_queue.keys():
             for proj_alt in review_queue[proj].keys():
                 _log.warning("%d Jobs with PROJ mis-match [%s / %s]!" % (len(review_queue[proj][proj_alt]), proj, proj_alt))
-        self.init_multi_merge.emit(review_queue)
+
+        if len(review_queue.keys()) > 0:
+            self.init_multi_merge.emit(review_queue)
 
         _log.info("Done in %.2f seconds" % (scan_dir_end - scan_dir_start))
         self.status_minor.emit("Found %d Projects in %.2f seconds" % (len(self._projects.keys()), scan_dir_end - scan_dir_start))
 
+        self.set_ui_lock.emit(False)
+        self.enable_send_to_db.emit()
         # self.sort_proj_list.emit()  # Redundant, since we are sorting the list before adding any projects to the UI
 
     def _collect_jobs(self, tgt_dir):

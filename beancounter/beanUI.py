@@ -1,21 +1,15 @@
 # bL.Bean Counter UI classes
 
-print("Importing modules...")
-
-# Beans
-print("Beans")
 import beanVars as bVars
 from beanFormatting import *
 from beanStyles import *
 import beanLogic as bL
 
 # PySide2
-print("PySide")
 import PySide2.QtWidgets as QtW
 from PySide2.QtCore import Qt, Slot, Signal
 
 # Misc
-print("Misc")
 from pathlib import Path
 from hashlib import md5
 import clipboard
@@ -867,8 +861,8 @@ class BCMergeDialog(QtW.QDialog):
         # ---------------------------------------------------
 
         self._list_widget.itemSelectionChanged.connect(self._selection_handler)
-        self._btn_merge.pressed.connect(self._merge_handler)
-        self._btn_cancel.pressed.connect(self.reject)
+        self._btn_merge.clicked.connect(self._merge_handler)
+        self._btn_cancel.clicked.connect(self.reject)
 
         # ---------------------------------------------------
         #                   End of Init
@@ -979,8 +973,8 @@ class BCMultiMergeDialog(QtW.QDialog):
         #                 Widget Connections
         # ---------------------------------------------------
 
-        self._btn_apply.pressed.connect(self._apply_handler)
-        self._btn_cancel.pressed.connect(self.reject)
+        self._btn_apply.clicked.connect(self._apply_handler)
+        self._btn_cancel.clicked.connect(self.reject)
 
         # ---------------------------------------------------
         #                  GUI Population
@@ -1076,6 +1070,7 @@ class BeanCounterUI(QtW.QMainWindow):
         self._app = app
 
         self._progress_bar_flag = False
+        self._locked_flag = False
 
         # ---------------------------------------------------
         #                 Widget Construction
@@ -1112,7 +1107,7 @@ class BeanCounterUI(QtW.QMainWindow):
         # Projects
         # ---------------------------------------------------
         self._btn_scan = QtW.QPushButton("Scan Pulze Jobs")
-        self._btn_scan.setObjectName("scanBtn")
+        self._btn_send_to_db = QtW.QPushButton("Send Jobs to Database")
 
         # Project Scroll Area
         self._proj_scroll = QtW.QScrollArea()
@@ -1177,15 +1172,20 @@ class BeanCounterUI(QtW.QMainWindow):
         # ---------------------------------------------------
         proj_layout = QtW.QVBoxLayout()
 
+        # Fixed location for buttons
+        proj_btn_layout = QtW.QVBoxLayout()
+        proj_btn_layout.addWidget(self._btn_scan)
+        proj_btn_layout.addWidget(self._btn_send_to_db)
+
         # Use outer layout so we can add a stretch after our project list contents
         proj_scroll_wrapper = QtW.QVBoxLayout()
         self._proj_scroll_widget.setLayout(proj_scroll_wrapper)
         self._proj_scroll_layout = QtW.QVBoxLayout()
-        proj_scroll_wrapper.addWidget(self._btn_scan)
         proj_scroll_wrapper.addLayout(self._proj_scroll_layout)
         proj_scroll_wrapper.addStretch()
         self._proj_scroll.setWidget(self._proj_scroll_widget)
 
+        proj_layout.addLayout(proj_btn_layout)
         proj_layout.addWidget(self._proj_scroll)
         self._page_scan_jobs.setLayout(proj_layout)
 
@@ -1249,7 +1249,7 @@ class BeanCounterUI(QtW.QMainWindow):
         # ---------------------------------------------------
 
         # Window Setup
-        self.setWindowTitle("bL.Bean Counter - v%s" % bVars.version)
+        self.setWindowTitle("Bean Counter - v%s" % bVars.version)
         self._progress_bar.setAlignment(Qt.AlignCenter)
         self._progress_bar.hide()
 
@@ -1268,10 +1268,16 @@ class BeanCounterUI(QtW.QMainWindow):
 
         # Layout margins have to be hardcoded
         proj_layout.setMargin(0)
-        proj_scroll_wrapper.setMargin(10)
+        proj_layout.setSpacing(0)
+        proj_btn_layout.setMargin(10)
+        proj_btn_layout.setSpacing(10)
+        proj_scroll_wrapper.setContentsMargins(10, 0, 10, 10)
         proj_scroll_wrapper.setSpacing(10)
         self._proj_scroll.setWidgetResizable(True)
         self._proj_scroll.setMinimumSize(200, 150)
+        self._btn_send_to_db.setFixedHeight(25)
+        self._btn_send_to_db.hide()
+        self._btn_send_to_db.setEnabled(False)
 
         # Settings Styling
         # ---------------------------------------------------
@@ -1300,13 +1306,14 @@ class BeanCounterUI(QtW.QMainWindow):
         #                 Widget Connections
         # ---------------------------------------------------
 
-        self._btn_scan.pressed.connect(self._scan_dir_handler)
-        self._btn_count.pressed.connect(self._list_ui_projects)
+        self._btn_scan.clicked.connect(self._scan_dir_handler)
+        self._btn_send_to_db.clicked.connect(self._send_db_handler)
+        self._btn_count.clicked.connect(self._list_ui_projects)
 
-        self._btn_export.pressed.connect(self._export_db_handler)
+        self._btn_export.clicked.connect(self._export_db_handler)
 
-        self._btn_browse_pulze.pressed.connect(self._browse_pulze_handler)
-        self._btn_browse_db.pressed.connect(self._browse_db_handler)
+        self._btn_browse_pulze.clicked.connect(self._browse_pulze_handler)
+        self._btn_browse_db.clicked.connect(self._browse_db_handler)
 
         self._le_power_avg.editingFinished.connect(self._default_wattage_handler)
         self._le_power_cost.editingFinished.connect(self._power_cost_handler)
@@ -1535,7 +1542,36 @@ class BeanCounterUI(QtW.QMainWindow):
         self._le_path_db.setText(path_string)
         self._le_setting_db.setText(path_string)
 
+    @Slot(bool)
+    def set_lock(self, state):
+        """
+        Sets flag for UI lock, used by button handlers etc before executing.  Also manually locks / unlocks a few
+        textboxes.
+        :type state: bool
+        """
+        self._locked_flag = state
+
+        self._le_setting_pulze.setDisabled(state)
+        self._le_setting_db.setDisabled(state)
+        self._le_path_db.setDisabled(state)
+        self._le_path_pulze.setDisabled(state)
+        self._le_threads.setDisabled(state)
+        self._le_cpu_speed.setDisabled(state)
+        self._le_power_avg.setDisabled(state)
+        self._le_power_cost.setDisabled(state)
+
+    @Slot()
+    def enable_send_to_db(self):
+        self._btn_send_to_db.show()
+        self._btn_send_to_db.setEnabled(True)
+
+    # Event Handlers
+    # --------------------------
+
     def _scan_dir_handler(self):
+        if self._locked_flag is True:
+            return
+
         self._btn_scan.setDisabled(True)
         self._btn_scan.hide()
         self.scan_dir.emit()
@@ -1545,7 +1581,16 @@ class BeanCounterUI(QtW.QMainWindow):
         self._btn_scan.show()
         self._btn_scan.setDisabled(False)
 
+    def _send_db_handler(self):
+        if self._locked_flag is True:
+            return
+
+        pass
+
     def _export_db_handler(self):
+        if self._locked_flag is True:
+            return
+
         self.export_db.emit()
 
     def _list_ui_projects(self):
@@ -1556,6 +1601,9 @@ class BeanCounterUI(QtW.QMainWindow):
         _log.debug("UI has %d project widgets \n %s" % (count, widgets))
 
     def _browse_pulze_handler(self):
+        if self._locked_flag is True:
+            return
+
         pulze_path = self.open_file_browser(dir_mode=True,
                                             message="Select Pulze Repository",
                                             current_path=self._beancounter.pulze_path)
@@ -1568,6 +1616,9 @@ class BeanCounterUI(QtW.QMainWindow):
         _log.info("Pulze Repository set to %s" % pulze_path.absolute())
 
     def _browse_db_handler(self):
+        if self._locked_flag is True:
+            return
+
         db_path = self.open_file_browser(message="Select existing BeanCounter database, or create a new one", sel_filter="BeanCounter Database (*.xml)")
 
         if db_path is None:

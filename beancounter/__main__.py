@@ -23,6 +23,7 @@ print("Importing modules...")
 import PySide2.QtWidgets as QtW
 from PySide2.QtCore import Qt
 
+import beanVars as bVars
 import beanLogic as bL
 import bean_loggers
 
@@ -31,30 +32,31 @@ import sys
 
 print("Done")
 
-print("Setting up the real logger...")
+print("Setting up the logger...")
 
 # Base logger setup
 _log_root = logging.getLogger('BeanCounter')
 _log_root.setLevel(logging.DEBUG)
-_log_root.addHandler(bean_loggers.NullHandler())
+if bVars.compiled:
+    _log_root.addHandler(bean_loggers.NullHandler())
+else:
+    _log_root.addHandler(bean_loggers.LogToConsole())
 _log = logging.getLogger('BeanCounter.Main')
 _log.info('Bean Logger reporting for duty')
-
-print("Done")
 
 # Enable high-DPI scaling
 QtW.QApplication.setAttribute(Qt.AA_EnableHighDpiScaling, True)
 QtW.QApplication.setAttribute(Qt.AA_UseHighDpiPixmaps, True)
 
-print("Setting up QApplication...")
+_log.info("Setting up QApplication...")
 # Create the Qt Application
 app = QtW.QApplication(sys.argv)
 
-print("Setting up BeanCounter...")
+_log.info("Setting up BeanCounter...")
 # Create and show the UI
 beancounter = bL.BeanCounter(app)
 
 print("You should be seeing BeanCounter logs by now")
-print("Running QApplication")
+_log.info("Running QApplication")
 # Run the main Qt Loop
 sys.exit(app.exec_())
