@@ -5,4 +5,4 @@ defaults:
   power_cost: 0.16
 paths:
   database_path: D:\Josh\Documents\_BDF\Dev\python\beanCounter\beanCounter_database_01.xml
-  pulze_path: D:\Josh\Documents\_BDF\Dev\python\beanCounter\testDir\PulzeRepository
+  pulze_path: Z:\development\python\beanCounter\testDir\PulzeRepository

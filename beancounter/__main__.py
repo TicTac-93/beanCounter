@@ -20,8 +20,8 @@
 
 print("Importing modules...")
 
-import PySide2.QtWidgets as QtW
-from PySide2.QtCore import Qt
+import PySide6.QtWidgets as QtW
+from PySide6.QtCore import Qt
 
 import beanVars as bVars
 import beanLogic as bL

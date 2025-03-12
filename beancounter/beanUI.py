@@ -6,8 +6,8 @@ from beanStyles import *
 import beanLogic as bL
 
 # PySide2
-import PySide2.QtWidgets as QtW
-from PySide2.QtCore import Qt, Slot, Signal
+import PySide6.QtWidgets as QtW
+from PySide6.QtCore import Qt, Slot, Signal
 
 # Misc
 from pathlib import Path
@@ -49,7 +49,7 @@ class LineItem(QtW.QWidget):
         self.setLayout(self._layout_main)
 
         self.setObjectName("LineItem")
-        self._layout_main.setMargin(5)
+        self._layout_main.setContentsMargins(5, 5, 5, 5)
         self._layout_main.setSpacing(0)
         self.setAttribute(Qt.WA_StyledBackground, True)
 
@@ -112,7 +112,7 @@ class ConflictWidget(QtW.QWidget):
         self.setLayout(layout)
 
         # Widget Styling, as needed
-        layout.setMargin(0)
+        layout.setContentsMargins(0, 0, 0, 0)
         self._btn_proj.setFixedSize(50, 35)
         self._btn_alt.setFixedSize(50, 35)
         self._lbl_mid1.hide()
@@ -378,11 +378,11 @@ class BeanProjectWidget(QtW.QWidget):
 
         # Layout margins have to be hardcoded
         self._layout_main.setSpacing(0)
-        self._layout_main.setMargin(0)
+        self._layout_main.setContentsMargins(0, 0, 0, 0)
         self._layout_collapse.setSpacing(5)
-        self._layout_collapse.setMargin(5)
+        self._layout_collapse.setContentsMargins(5, 5, 5, 5)
         self._layout_details.setSpacing(0)
-        self._layout_details.setMargin(5)
+        self._layout_details.setContentsMargins(5, 5, 5, 5)
 
         # Buttons
         self._btn_options.setFixedSize(30, 30)
@@ -962,7 +962,7 @@ class BCMultiMergeDialog(QtW.QDialog):
         # ---------------------------------------------------
 
         # Layout margins have to be hardcoded
-        scroll_wrapper.setMargin(10)
+        scroll_wrapper.setContentsMargins(10, 10, 10, 10)
         scroll_wrapper.setSpacing(10)
         self._scroll.setWidgetResizable(True)
         self._scroll.setMinimumSize(250, 300)
@@ -1267,9 +1267,9 @@ class BeanCounterUI(QtW.QMainWindow):
         # ---------------------------------------------------
 
         # Layout margins have to be hardcoded
-        proj_layout.setMargin(0)
+        proj_layout.setContentsMargins(0, 0, 0, 0)
         proj_layout.setSpacing(0)
-        proj_btn_layout.setMargin(10)
+        proj_btn_layout.setContentsMargins(10, 10, 10, 10)
         proj_btn_layout.setSpacing(10)
         proj_scroll_wrapper.setContentsMargins(10, 0, 10, 10)
         proj_scroll_wrapper.setSpacing(10)
@@ -1294,7 +1294,7 @@ class BeanCounterUI(QtW.QMainWindow):
         self._le_setting_db.setReadOnly(True)
 
         # Layout margins have to be hardcoded
-        power_scroll_wrapper.setMargin(10)
+        power_scroll_wrapper.setContentsMargins(10, 10, 10, 10)
         power_scroll_wrapper.setSpacing(10)
         self._power_scroll.setWidgetResizable(True)
         self._power_scroll.setMinimumSize(200, 150)

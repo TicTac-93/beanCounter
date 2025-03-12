@@ -6,7 +6,7 @@
 import beanVars as bVars
 
 # PySide2
-from PySide2.QtCore import QObject, Slot, Signal
+from PySide6.QtCore import QObject, Slot, Signal
 
 # Misc
 import xml.etree.ElementTree as ETree
@@ -638,9 +638,9 @@ class BeanCounter(QObject):
         self._database_path = None
         self._database = None
         if bVars.compiled:
-            self._beancounter_directory = Path(os.path.expandvars("%LocalAppData%"), "BDF", "BeanCounter")
+            self._beancounter_directory = Path(os.path.expandvars(r"%LocalAppData%"), "BDF", "BeanCounter")
         else:
-            self._beancounter_directory = Path("./").absolute()
+            self._beancounter_directory = Path(__file__).parent
 
         self._load_settings()
         self._load_node_config()
